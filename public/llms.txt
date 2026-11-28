@@ -1,0 +1,10 @@
+# Gwei Names by cp0x
+
+> Gwei Names is an open-source interface run by cp0x for minting .gwei subdomains under cp0x.gwei. It checks name availability through the NameNFT contract and mints available subdomains through the SubdomainRegistrar contract. The interface loads no analytics or tracking scripts.
+
+## Links
+
+- [App](https://gwei.cp0x.com/): the live site
+- [Source code](https://github.com/cp0x-org/pi-gwei): open-source repository
+- [Permissionless Interfaces](https://pi.cp0x.com): the cp0x interface directory
+- [cp0x](https://cp0x.com): the community behind the site
