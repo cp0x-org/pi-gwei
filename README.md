@@ -1,5 +1,7 @@
 # Gwei Names by cp0x
 
+Live at [gwei.cp0x.com](https://gwei.cp0x.com/), part of [Permissionless Interfaces by cp0x](https://pi.cp0x.com).
+
 Languages: [English](./README.md) | [中文](./README_CH.md)
 
 An open-source, permissionless interface for mining `.gwei` subdomains (e.g. `yourname.cp0x.gwei`)
