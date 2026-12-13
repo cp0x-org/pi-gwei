@@ -206,18 +206,14 @@ export default function HomePage() {
           ...scope,
           label: 'register',
           summary: fullName,
-          ...(mode === 'direct'
-            ? {}
-            : {
-                [mode]: {
-                  kind: 'register',
-                  target: appConfig.subdomainRegistrarAddress,
-                  label,
-                  parent: parentId.toString(),
-                  feeToken,
-                  price: price.toString()
-                }
-              })
+          [mode]: {
+            kind: 'register',
+            target: appConfig.subdomainRegistrarAddress,
+            label,
+            parent: parentId.toString(),
+            feeToken,
+            price: price.toString()
+          }
         },
         () =>
           writeContractAsync({

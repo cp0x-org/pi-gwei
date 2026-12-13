@@ -528,3 +528,31 @@ test('the nonce search recovers across a pruned exponential probe', async () => 
     assert.equal(row.hash, second);
   }
 });
+
+test('a late original retains the wallet nonce through delegation, replacement and reload', { timeout: 6000 }, async () => {
+  const claim = { kind: 'register', target: owner, parent: '1', label: 'demo', feeToken: owner, price: '1' };
+  for (const kind of ['delegated', 'direct']) {
+    const db = storage();
+    const { client } = observer(owner, { delayed: true, failAfterRead: true });
+    const book = new ReceiptBook(db);
+    const row = await book.submit({ ...intent, [kind]: claim }, async () => first, hookWait(client));
+    assert.equal(row.status, 'unknown');
+    const again = new ReceiptBook(db);
+    assert.equal(again.latest(key).proof?.nonce, 7, kind);
+    assert.deepEqual(again.latest(key)[kind], claim);
+    client.getTransaction = offline;
+    client.getTransactionCount = async ({ blockNumber }) => (blockNumber < 99n ? 7 : 8);
+    client.getTransactionReceipt = async ({ hash }) => ({
+      transactionHash: hash,
+      blockNumber: 99n,
+      blockHash: '0x' + 'f'.repeat(64),
+      from: owner,
+      status: 'success'
+    });
+    const final = await again.check(key, hookWait(client));
+    assert.equal(final.status, 'confirmed');
+    assert.equal(final.hash, second);
+    assert.equal(final.originalHash, first);
+    assert.equal(final.replacement, 'repriced');
+  }
+});

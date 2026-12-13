@@ -1,4 +1,4 @@
-import { keccak256, stringToHex, type Address, type Client, type Hash } from 'viem';
+import { keccak256, stringToHex, type Address, type Client, type Hash, type TransactionReceipt } from 'viem';
 import { waitForTransactionReceipt } from 'viem/actions';
 import type { Lookup, Proof, Wait } from './receipts';
 
@@ -243,7 +243,12 @@ export async function recoverByNonce(
   return verifyMined(tx, receipt, options, owner, proof);
 }
 
-export async function waitForBoundReceipt(client: Client & Reader, options: Options, binding: Lookup, initial?: Transaction) {
+type AccountObservation = {
+  original?: Transaction;
+  sponsored: (receipt: TransactionReceipt) => Promise<Pick<Receipt, 'transactionHash' | 'status'>>;
+};
+
+export async function waitForBoundReceipt(client: Client & Reader, options: Options, binding: Lookup, account?: AccountObservation) {
   let proof = binding.proof;
   let active = true;
   const remember = (evidence: Proof) => {
@@ -260,10 +265,16 @@ export async function waitForBoundReceipt(client: Client & Reader, options: Opti
     }
     observed = tx;
   };
-  const recovered = await recoverByNonce(client, options, { ...binding, remember }, observe, initial);
+  // If the initial lookup missed, use viem's own bounded retries. Do not
+  // classify an absent transaction as either a sponsor or the owner.
+  const recovered =
+    account && !account.original && !proof
+      ? undefined
+      : await recoverByNonce(client, options, { ...binding, remember }, observe, account?.original);
   if (recovered) return recovered;
   let conflict = false;
   let replacement: Transaction | undefined;
+  let sponsor: Address | undefined;
   // Observe viem's own retries. A pending transaction may propagate to this RPC
   // only after the first lookup. Never mutate the shared wallet client.
   const reader = {
@@ -272,8 +283,14 @@ export async function waitForBoundReceipt(client: Client & Reader, options: Opti
     getTransaction: async ({ hash }: { hash: Hash }) => {
       const tx = await client.getTransaction({ hash });
       try {
+        if (tx.hash !== options.hash || (sponsor && !sameSender(tx, sponsor))) throw Error('Conflicting transaction identity');
         observe(tx);
-        await rememberOriginal(client, tx, options.hash, { ...binding, proof, remember });
+        if (account && !proof && !sameSender(tx, binding.owner)) {
+          if (!/^0x[0-9a-f]{40}$/i.test(tx.from)) throw Error('Missing sender');
+          sponsor = tx.from;
+        } else {
+          await rememberOriginal(client, tx, options.hash, { ...binding, proof, remember });
+        }
       } catch {
         conflict = true;
       }
@@ -291,7 +308,13 @@ export async function waitForBoundReceipt(client: Client & Reader, options: Opti
         replacement = event.transaction;
       }
     });
-    if (conflict || !sameSender(receipt, binding.owner)) throw Error('Receipt does not match submitting account');
+    if (conflict || (sponsor && !sameSender(receipt, sponsor))) throw Error('Conflicting receipt sender');
+    if (!sameSender(receipt, binding.owner)) {
+      if (!account || proof || replacement || receipt.transactionHash !== options.hash)
+        throw Error('Receipt does not match submitting account');
+      if (observed) assertBlock({ number: receipt.blockNumber, hash: receipt.blockHash }, observed);
+      return account.sponsored(receipt);
+    }
     const canonical = await included(client, receipt);
     await verifyNetwork(client, binding);
     if (receipt.transactionHash === options.hash) {

@@ -2,7 +2,7 @@ import type { Address, Hash } from 'viem';
 
 export type Scope = { owner: Address; chainId: number; operation: string };
 import type { SafeIntent } from './safeEvidence';
-export type Intent = Scope & { label: string; summary: string; safe?: SafeIntent; delegated?: SafeIntent };
+export type Intent = Scope & { label: string; summary: string; safe?: SafeIntent; direct?: SafeIntent; delegated?: SafeIntent };
 export type ReceiptStatus = 'waiting' | 'unknown' | 'confirmed' | 'reverted' | 'cancelled' | 'replaced' | 'invalidated';
 type Replacement = 'repriced' | 'cancelled' | 'replaced';
 interface Receipt {
@@ -14,6 +14,7 @@ export type Proof = { nonce: number; height: string; fingerprint: Hash };
 export type Lookup = {
   safe?: SafeIntent;
   delegated?: SafeIntent;
+  direct?: SafeIntent;
   owner: Address;
   chainId: number;
   proof?: Proof;
@@ -196,6 +197,7 @@ export class ReceiptBook {
           owner: row.owner,
           safe: row.safe,
           delegated: row.delegated,
+          direct: row.direct,
           chainId: row.chainId,
           proof: row.proof,
           remember: (proof) => {

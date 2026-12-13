@@ -181,24 +181,21 @@ const registered = parseAbiItem(
 function productEvent(row: EventRow, { owner }: Wallet, claim: SafeIntent) {
   if (claim.kind !== 'register' || !equal(row.address, claim.target) || row.topics[0] !== toEventSelector(registered)) return false;
   const { args } = decodeEventLog({ abi: [registered], topics: row.topics, data: row.data, strict: true });
-  return (
-    equal(args.buyer, owner) &&
-    equal(args.to, owner) &&
-    args.parentId.toString() === claim.parent &&
-    args.label === claim.label &&
-    equal(args.feeToken, claim.feeToken) &&
-    args.price.toString() === claim.price
-  );
+  if (!equal(args.buyer, owner) || !equal(args.to, owner) || args.parentId.toString() !== claim.parent || args.label !== claim.label)
+    return false;
+  if (!equal(args.feeToken, claim.feeToken) || args.price.toString() !== claim.price) throw Error('Conflicting registration cost.');
+  return true;
 }
 
 function exactlyOne(logs: TransactionReceipt['logs'], binding: Wallet, claim: SafeIntent) {
   return logs.filter((row) => productEvent(row, binding, claim)).length === 1;
 }
 
-function orderedEvents(logs: TransactionReceipt['logs']) {
+function orderedEvents(logs: TransactionReceipt['logs'], complete = false) {
   let previous = -1;
   for (const row of logs) {
-    if (!Number.isSafeInteger(row.logIndex) || row.logIndex <= previous) throw Error('Conflicting log order.');
+    if (!Number.isSafeInteger(row.logIndex) || row.logIndex <= previous || (complete && previous >= 0 && row.logIndex !== previous + 1))
+      throw Error('Conflicting log order.');
     previous = row.logIndex;
   }
 }
@@ -211,7 +208,7 @@ async function verifyReceipt(client: PublicClient, receipt: TransactionReceipt, 
     (await readWithTimeout(() => client.getChainId())) !== chainId
   )
     throw Error('Inconsistent execution transaction.');
-  orderedEvents(receipt.logs);
+  orderedEvents(receipt.logs, true);
   if (
     receipt.logs.some(
       (row) =>
@@ -229,27 +226,37 @@ async function verifyReceipt(client: PublicClient, receipt: TransactionReceipt, 
 // transaction owns the account nonce. A sponsor must prove the application
 // result on the exact transaction hash the connected wallet returned.
 export async function readDelegatedExecution(client: PublicClient, binding: Lookup, options: Parameters<Wait>[0]) {
-  const { owner, chainId, delegated, proof } = binding;
-  if (!delegated || binding.safe || (await readWithTimeout(() => client.getChainId())) !== chainId)
-    throw Error('Delegated intent or chain unavailable.');
+  const { owner, chainId, proof } = binding;
+  const claim = binding.delegated ?? binding.direct;
+  if (!claim || (binding.direct && binding.delegated) || binding.safe || (await readWithTimeout(() => client.getChainId())) !== chainId)
+    throw Error('Submitted intent or chain unavailable.');
   if (proof) return waitForBoundReceipt(client, options, binding);
   const tx = await readWithTimeout(() => client.getTransaction({ hash: options.hash })).catch(() => undefined);
   if (tx && !equal(tx.hash, options.hash)) throw Error('Unexpected transaction hash.');
-  if (tx && equal(tx.from, owner)) return waitForBoundReceipt(client, options, binding, tx);
-  const receipt = await readWithTimeout(() => client.getTransactionReceipt({ hash: options.hash }));
-  if (!equal(receipt.transactionHash, options.hash) || (receipt.status !== 'success' && receipt.status !== 'reverted'))
-    throw Error('Unverified delegated receipt.');
-  const mined = await verifyReceipt(client, receipt, chainId);
-  if (
-    tx &&
-    (!equal(tx.from, mined.from) ||
-      (tx.blockHash != null && !equal(tx.blockHash, receipt.blockHash)) ||
-      (tx.blockNumber != null && tx.blockNumber !== receipt.blockNumber))
-  )
-    throw Error('Conflicting delegated transaction.');
-  if (equal(mined.from, owner)) return waitForBoundReceipt(client, options, binding, mined);
-  if (receipt.status === 'success' && !exactlyOne(receipt.logs, binding, delegated)) throw Error('Sponsored operation is not verified.');
-  return { transactionHash: options.hash, status: receipt.status };
+
+  const sponsored = async (receipt: TransactionReceipt) => {
+    if (!equal(receipt.transactionHash, options.hash) || (receipt.status !== 'success' && receipt.status !== 'reverted'))
+      throw Error('Unverified delegated receipt.');
+    const mined = await verifyReceipt(client, receipt, chainId);
+    if (
+      equal(mined.from, owner) ||
+      (tx &&
+        (!equal(tx.from, mined.from) ||
+          (tx.blockHash != null && !equal(tx.blockHash, receipt.blockHash)) ||
+          (tx.blockNumber != null && tx.blockNumber !== receipt.blockNumber)))
+    )
+      throw Error('Conflicting delegated transaction.');
+    // A sponsor can install the delegation in this transaction. A latest
+    // read before signing cannot establish the code at execution.
+    const code = await readWithTimeout(() => client.getCode({ address: owner, blockHash: receipt.blockHash, requireCanonical: true }));
+    if (!code || !/^0xef0100[0-9a-f]{40}$/i.test(code) || (await readWithTimeout(() => client.getChainId())) !== chainId)
+      throw Error('No delegation at the execution block.');
+    if (receipt.status === 'success' ? !exactlyOne(receipt.logs, binding, claim) : receipt.logs.length !== 0)
+      throw Error('Sponsored operation is not verified.');
+    return { transactionHash: options.hash, status: receipt.status };
+  };
+  if (tx && !equal(tx.from, owner)) return sponsored(await readWithTimeout(() => client.getTransactionReceipt({ hash: options.hash })));
+  return waitForBoundReceipt(client, options, binding, { original: tx, sponsored });
 }
 
 type Status = {
@@ -297,6 +304,7 @@ export async function readSafeExecution(client: PublicClient, connector: Connect
   await verifyReceipt(client, receipt, chainId);
   const { ok, logs } = executionStatus(receipt, binding, id, safe);
   if (result.status !== (ok ? 200 : 500) || proof.status !== (ok ? '0x1' : '0x0')) throw Error('Conflicting Safe status.');
-  if (ok && !exactlyOne(logs, binding, safe)) throw Error('Matching application event unavailable.');
+  if (ok ? !exactlyOne(logs, binding, safe) : logs.some((row) => productEvent(row, binding, safe)))
+    throw Error('Matching application event unavailable.');
   return { safeHash: id, transactionHash: receipt.transactionHash, status: ok ? ('success' as const) : ('reverted' as const) };
 }

@@ -79,6 +79,7 @@ function sample({ legacy = false, failure = false } = {}) {
   const transaction = { hash: execution, from: executor, to: safe, nonce: 1, blockHash, blockNumber: 9n, value: 0n, input: '0x' };
   const client = {
     chain: { id: 1 },
+    getCode: async () => '0xef0100' + contract.slice(2),
     getChainId: async () => 1,
     request: async ({ method }) => {
       assert.equal(method, 'eth_getCode');
@@ -622,8 +623,88 @@ test('the installed client requests canonical hashes for both kinds of nonce', a
     ...anchor
   });
   await client.getTransactionCount({ address: safe, ...anchor });
+  await client.getCode({ address: safe, ...anchor });
   assert.deepEqual(seen, [
     ['eth_call', anchor],
-    ['eth_getTransactionCount', anchor]
+    ['eth_getTransactionCount', anchor],
+    ['eth_getCode', anchor]
   ]);
+});
+
+test('a gap in a complete receipt cannot hide another Safe execution', async () => {
+  const s = sample();
+  s.outcome.logIndex = 2;
+  assert.equal((await submitSafe(s)).status, 'unknown');
+});
+
+test('conflicting product amounts within the interval or after it keep the operation locked', async () => {
+  for (const position of ['before', 'after']) {
+    const s = sample();
+    const competing = log(
+      contract,
+      'SubdomainRegistered(uint256 indexed parentId,uint256 indexed subdomainId,address indexed buyer,address to,address feeToken,uint256 price,string label)',
+      { parentId: 1n, subdomainId: 22n, buyer: safe, to: safe, feeToken, price: 6n, label: 'alpha' }
+    );
+    s.receipt.logs.splice(position === 'before' ? 1 : 2, 0, competing);
+    s.receipt.logs.forEach((row, i) => {
+      row.logIndex = i;
+    });
+    assert.equal((await submitSafe(s)).status, 'unknown', position);
+  }
+});
+
+test('a delegated revert cannot retain execution logs', async () => {
+  const s = sample();
+  s.client.getTransaction = async () => s.transaction;
+  s.receipt.logs = [s.product];
+  s.receipt.status = 'reverted';
+  const row = await new ReceiptBook().submit(
+    { ...scope, label: 'sample', summary: 'test', delegated: expected },
+    async () => execution,
+    s.hook().wait
+  );
+  assert.equal(row.status, 'unknown');
+  assert.equal(row.proof, undefined);
+});
+
+test('a first sponsored submission needs delegation at the receipt block and a matching product result', async () => {
+  for (const fault of ['none', 'no code', 'foreign code', 'unavailable', 'other product', 'late sponsor', 'unseen transaction']) {
+    const s = sample();
+    s.connector.id = s.connector.type = 'injected';
+    s.client.request = async () => '0x';
+    const mode = await s.hook().prepare();
+    assert.equal(mode, 'direct');
+    let readAt;
+    s.client.getCode = async (args) => {
+      readAt = args;
+      if (fault === 'unavailable') throw Error('pruned');
+      return fault === 'no code' ? undefined : fault === 'foreign code' ? '0x6000' : '0xef0100' + contract.slice(2);
+    };
+    let queries = 0;
+    s.client.uid = 'initial-' + fault;
+    s.client.getTransaction = async () => {
+      if ((fault === 'late sponsor' && queries++ === 0) || fault === 'unseen transaction') throw Error('not visible');
+      return s.transaction;
+    };
+    s.client.watchBlockNumber = ({ onBlockNumber }) => {
+      queueMicrotask(() => onBlockNumber(9n));
+      return () => {};
+    };
+    let receipts = 0;
+    s.client.getTransactionReceipt = async () => {
+      if (fault === 'late sponsor' && receipts++ === 0) throw Error('not yet');
+      return s.receipt;
+    };
+    s.receipt.logs = [s.product];
+    if (fault === 'other product') s.product.address = executor;
+    const row = await new ReceiptBook().submit(
+      { ...scope, label: 'sample', summary: 'test', [mode]: expected },
+      async () => execution,
+      s.hook().wait
+    );
+    const ok = ['none', 'late sponsor', 'unseen transaction'].includes(fault);
+    assert.equal(row.status, ok ? 'confirmed' : 'unknown', fault);
+    assert.equal(row.proof, undefined);
+    if (ok) assert.deepEqual(readAt, { address: safe, blockHash, requireCanonical: true });
+  }
 });

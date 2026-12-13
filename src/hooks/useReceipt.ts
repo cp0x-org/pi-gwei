@@ -33,7 +33,7 @@ export function useReceipt(scope: Scope | undefined) {
       if (!client || client.chain.id !== chainId) throw new Error('Original network is unavailable');
       if (binding.chainId !== chainId) throw Error('Unexpected receipt network');
       if (binding.safe !== undefined) return readSafeExecution(client, connector, binding, options.hash);
-      if (binding.delegated) return readDelegatedExecution(client, binding, options);
+      if (binding.delegated || binding.direct) return readDelegatedExecution(client, binding, options);
       return waitForBoundReceipt(client, options, binding);
     },
     [client, chainId, connector]
