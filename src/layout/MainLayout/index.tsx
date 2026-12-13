@@ -53,7 +53,7 @@ export default function MainLayout() {
 
     event.preventDefault();
     // Home is the one page: on it, replace the entry as a router link does, so Back leaves the site in one step.
-    navigate('/', { replace: location.pathname === '/' });
+    navigate('/', { replace: location.pathname === '/' && location.search === '' && location.hash === '' });
   };
 
   useLayoutEffect(() => {
