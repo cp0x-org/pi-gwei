@@ -78,7 +78,14 @@ replacement and a reverted receipt. No account credentials or live writes.
 | Safe execution in a batch | Require consecutive log indices in full receipts, a single execution of the requested ID and an exact product event inside its own interval. | Ignore unrelated fees or other token operations. Reject competing evidence. |
 | First sponsorship on an account without code | Save the intended action before watching. Require delegation code at the canonical receipt block and the exact product event on success. | Missing historical code or a different contract cannot release the submission. |
 | Late propagation or replacement | Let the receipt observer discover the original sender. Store a nonce only for a transaction from the submitting account. | Reload uses the same hash and proof. The sponsor's replacement cannot stand in for the returned hash. |
-| Conflicting amounts or status | Distinguish unrelated operations from events for the same action with conflicting amounts. A reverted outer transaction cannot contain execution logs. | Keep the submission unresolved. Only filtered cancellation queries may have nonconsecutive indices. |
+| Conflicting amounts or status | Distinguish unrelated operations from events for the same action with conflicting amounts. A reverted outer transaction cannot retain execution events. | Keep the submission unresolved. Only filtered cancellation queries may have nonconsecutive indices. |
+
+Direct receipts, recovered replacements, sponsored receipts and Safe
+transactions all check the order, block and transaction identity of logs.
+Record the nonce and call fingerprint immediately when an original transaction
+from the submitting account becomes visible. A repeated observation of the
+same sponsor transaction through the wallet library still requires the same
+receipt and product evidence. A different sponsor hash cannot be accepted.
 
 Only the connected Safe path accepts a contract wallet without a delegation
 indicator. An expired wallet status lookup exposes a read-only retry. It

@@ -1,6 +1,6 @@
 import { decodeEventLog, parseAbiItem, toEventSelector, type Address, type Hash, type PublicClient, type TransactionReceipt } from 'viem';
 import type { Lookup, Scope, Wait } from './receipts';
-import { included, nonceBlock, waitForBoundReceipt } from './transactionLookup';
+import { included, nonceBlock, waitForBoundReceipt, verifyLogIdentity, orderedEvents, sameTransaction } from './transactionLookup';
 
 export type SafeIntent = { kind: 'register'; target: Address; parent: string; label: string; feeToken: Address; price: string };
 
@@ -191,15 +191,6 @@ function exactlyOne(logs: TransactionReceipt['logs'], binding: Wallet, claim: Sa
   return logs.filter((row) => productEvent(row, binding, claim)).length === 1;
 }
 
-function orderedEvents(logs: TransactionReceipt['logs'], complete = false) {
-  let previous = -1;
-  for (const row of logs) {
-    if (!Number.isSafeInteger(row.logIndex) || row.logIndex <= previous || (complete && previous >= 0 && row.logIndex !== previous + 1))
-      throw Error('Conflicting log order.');
-    previous = row.logIndex;
-  }
-}
-
 async function verifyReceipt(client: PublicClient, receipt: TransactionReceipt, chainId: number) {
   const transaction = await readWithTimeout(() => included(client, receipt));
   if (
@@ -208,17 +199,7 @@ async function verifyReceipt(client: PublicClient, receipt: TransactionReceipt, 
     (await readWithTimeout(() => client.getChainId())) !== chainId
   )
     throw Error('Inconsistent execution transaction.');
-  orderedEvents(receipt.logs, true);
-  if (
-    receipt.logs.some(
-      (row) =>
-        row.removed ||
-        !equal(row.transactionHash, receipt.transactionHash) ||
-        row.blockNumber !== receipt.blockNumber ||
-        !equal(row.blockHash, receipt.blockHash)
-    )
-  )
-    throw Error('Conflicting event identity.');
+  verifyLogIdentity(receipt);
   return transaction;
 }
 
@@ -234,16 +215,16 @@ export async function readDelegatedExecution(client: PublicClient, binding: Look
   const tx = await readWithTimeout(() => client.getTransaction({ hash: options.hash })).catch(() => undefined);
   if (tx && !equal(tx.hash, options.hash)) throw Error('Unexpected transaction hash.');
 
-  const sponsored = async (receipt: TransactionReceipt) => {
+  const sponsored = async (receipt: TransactionReceipt, observed: Parameters<typeof sameTransaction>[0] | undefined = tx) => {
     if (!equal(receipt.transactionHash, options.hash) || (receipt.status !== 'success' && receipt.status !== 'reverted'))
       throw Error('Unverified delegated receipt.');
     const mined = await verifyReceipt(client, receipt, chainId);
     if (
       equal(mined.from, owner) ||
-      (tx &&
-        (!equal(tx.from, mined.from) ||
-          (tx.blockHash != null && !equal(tx.blockHash, receipt.blockHash)) ||
-          (tx.blockNumber != null && tx.blockNumber !== receipt.blockNumber)))
+      (observed &&
+        (!sameTransaction(observed, mined) ||
+          (observed.blockHash != null && !equal(observed.blockHash, receipt.blockHash)) ||
+          (observed.blockNumber != null && observed.blockNumber !== receipt.blockNumber)))
     )
       throw Error('Conflicting delegated transaction.');
     // A sponsor can install the delegation in this transaction. A latest

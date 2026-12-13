@@ -166,6 +166,7 @@ test('recover a mined replacement from verified sender and nonce after losing th
       transactions: blockNumber === 109n ? [mined] : []
     }),
     getTransactionReceipt: async ({ hash }) => ({
+      logs: [],
       transactionHash: hash,
       blockHash: '0x' + 'b'.repeat(64),
       blockNumber: 109n,
@@ -231,7 +232,7 @@ function observer(sender, { delayed = false, failAfterRead = false } = {}) {
     getTransactionReceipt: async ({ hash }) => {
       if (failAfterRead && reads >= 2) throw Error('lost RPC after propagation');
       if (hash === first) throw new TransactionReceiptNotFoundError({ hash });
-      return { from: sender, blockNumber: 99n, transactionHash: hash, blockHash, status: 'success' };
+      return { logs: [], from: sender, blockNumber: 99n, transactionHash: hash, blockHash, status: 'success' };
     },
     watchBlockNumber: ({ onBlockNumber }) => {
       queueMicrotask(() => onBlockNumber(99n));
@@ -262,6 +263,7 @@ test('a delayed original that becomes visible inside viem is saved before an out
   client.getTransaction = offline;
   client.getTransactionCount = async ({ blockNumber }) => (blockNumber < 99n ? 7 : 8);
   client.getTransactionReceipt = async ({ hash }) => ({
+    logs: [],
     transactionHash: hash,
     blockNumber: 99n,
     blockHash: '0x' + 'f'.repeat(64),
@@ -409,6 +411,7 @@ test('a receipt needs the original transaction in its canonical block', { timeou
       transactions: fault === 'missing transaction' ? [] : [original]
     });
     client.getTransactionReceipt = async () => ({
+      logs: [],
       from: owner,
       transactionHash: first,
       status: 'success',
@@ -452,6 +455,7 @@ test('discover recent replacements even if the original height was unavailable',
       transactions: blockNumber === 1098n ? [mined] : []
     });
     client.getTransactionReceipt = async () => ({
+      logs: [],
       from: owner,
       transactionHash: second,
       status: 'success',
@@ -486,7 +490,14 @@ test('a delayed original receipt can be rediscovered by sender and nonce', { tim
     const missing = client.getTransactionReceipt;
     client.getTransactionReceipt = async ({ hash }) => {
       if (++reads < 3) return missing({ hash });
-      return { from: owner, transactionHash: first, blockHash: mined.blockHash, blockNumber: mined.blockNumber, status: 'success' };
+      return {
+        logs: [],
+        from: owner,
+        transactionHash: first,
+        blockHash: mined.blockHash,
+        blockNumber: mined.blockNumber,
+        status: 'success'
+      };
     };
     const row = await submit(new ReceiptBook(storage()), async () => first, hookWait(client));
     assert.equal(reads, 3);
@@ -517,6 +528,7 @@ test('the nonce search recovers across a pruned exponential probe', async () => 
       transactions: blockNumber === at ? [mined] : []
     });
     client.getTransactionReceipt = async () => ({
+      logs: [],
       from: owner,
       transactionHash: second,
       blockNumber: at,
@@ -543,6 +555,7 @@ test('a late original retains the wallet nonce through delegation, replacement a
     client.getTransaction = offline;
     client.getTransactionCount = async ({ blockNumber }) => (blockNumber < 99n ? 7 : 8);
     client.getTransactionReceipt = async ({ hash }) => ({
+      logs: [],
       transactionHash: hash,
       blockNumber: 99n,
       blockHash: '0x' + 'f'.repeat(64),
