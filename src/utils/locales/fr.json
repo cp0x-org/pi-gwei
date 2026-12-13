@@ -9,6 +9,7 @@
   "receipt.reverted": "Transaction annulée par le contrat.",
   "receipt.cancelled": "Transaction annulée.",
   "receipt.replaced": "Remplacée par une autre transaction.",
+  "receipt.invalidated": "Une autre opération a utilisé ce numéro de transaction. La transaction initiale ne peut plus être exécutée.",
   "receipt.view": "Transaction",
   "receipt.original": "Originale",
   "receipt.check": "Vérifier le statut",

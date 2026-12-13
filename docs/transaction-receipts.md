@@ -66,3 +66,18 @@ connector in the embedded application.
 Offline checks cover rejection before a hash, a synchronous double click, a
 timeout, reload, owner and network changes, late confirmation, cancellation,
 replacement and a reverted receipt. No account credentials or live writes.
+
+## Delegated accounts and canonical observations
+
+| Operation | Evidence required | Unavailable or conflicting evidence |
+| --- | --- | --- |
+| Regular or direct delegated transaction | Original signer, nonce and call fingerprint, plus canonical inclusion | Keep the original operation pending. |
+| Sponsored [EIP-7702](https://eips.ethereum.org/EIPS/eip-7702) transaction | The exact wallet-returned hash in its block, the executor in both transaction and receipt, and one matching product event for the delegated account, target and amounts | Never substitute the sponsor's nonce or infer product success from an outer success. Retry the original hash without signing. |
+| A direct delegated nonce is consumed by another sender | Verify the count on the canonical parent and child and the complete block. Exclude an original or replacement from this sender. | Without that proof the outcome stays unknown. Invalidation never assigns the other sender's hash to this request. |
+| Safe cancellation | Compare contract nonces by parent and child block hashes using [EIP-1898](https://eips.ethereum.org/EIPS/eip-1898). Check the execution events of that same block. | A noncanonical or unsupported historical lookup cannot release the lock. Each read has its own deadline. |
+| Safe execution in a batch | Require unique increasing log indices, a single execution of the requested ID and an exact product event inside its own interval. | Ignore unrelated fees or other token operations. Reject competing evidence. |
+
+Only the connected Safe path accepts a contract wallet without a delegation
+indicator. An expired wallet status lookup exposes a read-only retry. It
+cannot time out a signature request or truncate a sequence of successful
+historical reads.

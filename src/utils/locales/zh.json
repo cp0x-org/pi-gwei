@@ -9,6 +9,7 @@
   "receipt.reverted": "交易已回滚。",
   "receipt.cancelled": "交易已取消。",
   "receipt.replaced": "已被其他交易替换。",
+  "receipt.invalidated": "此账户的交易序号已被其他操作使用，原交易无法再执行。",
   "receipt.view": "交易",
   "receipt.original": "原始交易",
   "receipt.check": "检查状态",

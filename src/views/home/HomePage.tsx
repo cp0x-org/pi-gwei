@@ -206,9 +206,10 @@ export default function HomePage() {
           ...scope,
           label: 'register',
           summary: fullName,
-          safe:
-            mode === 'safe'
-              ? {
+          ...(mode === 'direct'
+            ? {}
+            : {
+                [mode]: {
                   kind: 'register',
                   target: appConfig.subdomainRegistrarAddress,
                   label,
@@ -216,7 +217,7 @@ export default function HomePage() {
                   feeToken,
                   price: price.toString()
                 }
-              : undefined
+              })
         },
         () =>
           writeContractAsync({

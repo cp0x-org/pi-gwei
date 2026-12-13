@@ -9,6 +9,7 @@
   "receipt.reverted": "Transaction reverted.",
   "receipt.cancelled": "Transaction cancelled.",
   "receipt.replaced": "Replaced by a different transaction.",
+  "receipt.invalidated": "This account nonce was consumed by a different operation. Your original transaction can no longer execute.",
   "receipt.view": "Transaction",
   "receipt.original": "Original",
   "receipt.check": "Check status",

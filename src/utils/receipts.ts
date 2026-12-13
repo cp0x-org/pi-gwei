@@ -2,8 +2,8 @@ import type { Address, Hash } from 'viem';
 
 export type Scope = { owner: Address; chainId: number; operation: string };
 import type { SafeIntent } from './safeEvidence';
-export type Intent = Scope & { label: string; summary: string; safe?: SafeIntent };
-export type ReceiptStatus = 'waiting' | 'unknown' | 'confirmed' | 'reverted' | 'cancelled' | 'replaced';
+export type Intent = Scope & { label: string; summary: string; safe?: SafeIntent; delegated?: SafeIntent };
+export type ReceiptStatus = 'waiting' | 'unknown' | 'confirmed' | 'reverted' | 'cancelled' | 'replaced' | 'invalidated';
 type Replacement = 'repriced' | 'cancelled' | 'replaced';
 interface Receipt {
   safeHash?: Hash;
@@ -11,7 +11,14 @@ interface Receipt {
   status: 'success' | 'reverted';
 }
 export type Proof = { nonce: number; height: string; fingerprint: Hash };
-export type Lookup = { safe?: SafeIntent; owner: Address; chainId: number; proof?: Proof; remember: (proof: Proof) => void };
+export type Lookup = {
+  safe?: SafeIntent;
+  delegated?: SafeIntent;
+  owner: Address;
+  chainId: number;
+  proof?: Proof;
+  remember: (proof: Proof) => void;
+};
 export type Wait = (
   options: {
     hash: Hash;
@@ -23,7 +30,9 @@ export type Wait = (
     }) => void;
   },
   binding: Lookup
-) => Promise<Receipt | { safeHash: Hash; status: 'queued' | 'cancelled'; transactionHash?: never }>;
+) => Promise<
+  Receipt | { status: 'invalidated'; originalHash: Hash } | { safeHash: Hash; status: 'queued' | 'cancelled'; transactionHash?: never }
+>;
 
 export type Tracked = Intent & {
   originalHash: Hash;
@@ -61,7 +70,7 @@ function validRecord(value: unknown): value is Tracked {
     validHash(r.hash) &&
     validHash(r.originalHash) &&
     (r.replacement === undefined || ['repriced', 'cancelled', 'replaced'].includes(r.replacement)) &&
-    ['waiting', 'unknown', 'confirmed', 'reverted', 'cancelled', 'replaced'].includes(r.status ?? '')
+    ['waiting', 'unknown', 'confirmed', 'reverted', 'cancelled', 'replaced', 'invalidated'].includes(r.status ?? '')
   );
 }
 
@@ -186,6 +195,7 @@ export class ReceiptBook {
         {
           owner: row.owner,
           safe: row.safe,
+          delegated: row.delegated,
           chainId: row.chainId,
           proof: row.proof,
           remember: (proof) => {
@@ -193,6 +203,10 @@ export class ReceiptBook {
           }
         }
       );
+      if (receipt.status === 'invalidated') {
+        const proven = row.delegated && !row.safe && row.proof && !ambiguous && !candidate && receipt.originalHash === row.originalHash;
+        return this.save({ ...row, status: proven ? 'invalidated' : 'unknown' });
+      }
       if (receipt.status === 'queued' || receipt.status === 'cancelled') {
         if (!row.safe || ambiguous || candidate || receipt.safeHash !== row.originalHash || receipt.transactionHash !== undefined) {
           return this.save({ ...row, status: 'unknown' });

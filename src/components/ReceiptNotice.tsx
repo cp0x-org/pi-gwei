@@ -39,7 +39,13 @@ export default function ReceiptNotice({ id, transaction: tx, explorer, onCheck }
             {text('safe')} {tx.originalHash}
           </Typography>
         )}
-        {(!tx.safe || tx.originalHash !== tx.hash) && link(tx.hash, 'view')}
+        {tx.status === 'invalidated' ? (
+          <code>
+            {text('original')} {tx.originalHash}
+          </code>
+        ) : (
+          (!tx.safe || tx.originalHash !== tx.hash) && link(tx.hash, 'view')
+        )}
         {!tx.safe && tx.originalHash !== tx.hash && link(tx.originalHash, 'original')}
         {tx.status === 'unknown' && (
           <Button size="small" type="button" onClick={onCheck}>

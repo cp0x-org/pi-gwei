@@ -9,6 +9,7 @@
   "receipt.reverted": "Tranzacție respinsă de contract.",
   "receipt.cancelled": "Tranzacție anulată.",
   "receipt.replaced": "Înlocuită de o altă tranzacție.",
+  "receipt.invalidated": "Numărul tranzacției a fost folosit într-o altă operațiune. Tranzacția inițială nu mai poate fi executată.",
   "receipt.view": "Tranzacție",
   "receipt.original": "Inițială",
   "receipt.check": "Verifică starea",

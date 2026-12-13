@@ -43,7 +43,8 @@ function log(address, event, args) {
     transactionHash: execution,
     blockNumber: 9n,
     blockHash,
-    removed: false
+    removed: false,
+    logIndex: 0
   };
 }
 function sample({ legacy = false, failure = false } = {}) {
@@ -58,6 +59,7 @@ function sample({ legacy = false, failure = false } = {}) {
     'SubdomainRegistered(uint256 indexed parentId,uint256 indexed subdomainId,address indexed buyer,address to,address feeToken,uint256 price,string label)',
     { parentId: 1n, subdomainId: 22n, buyer: safe, to: safe, feeToken, price: 5n, label: 'alpha' }
   );
+  outcome.logIndex = 1;
   const receipt = {
     from: executor,
     to: safe,
@@ -86,7 +88,7 @@ function sample({ legacy = false, failure = false } = {}) {
       assert.equal(hash, execution);
       return receipt;
     },
-    getBlock: async () => ({ number: 9n, hash: blockHash, transactions: [transaction] })
+    getBlock: async () => ({ number: 9n, hash: blockHash, parentHash: otherHash, transactions: [transaction] })
   };
   const provider = {
     request: async ({ method, params }) => {
@@ -305,7 +307,7 @@ test('delegation indicators permit direct sends, arbitrary bytecode cannot', asy
   s.connector.id = s.connector.type = 'injected';
   const marker = '0xef0100' + contract.slice(2);
   s.client.request = async () => marker;
-  assert.equal(await s.hook().prepare(), 'direct');
+  assert.equal(await s.hook().prepare(), 'delegated');
   for (const code of [marker + '00', marker.slice(0, -2), marker.replace('ef01', 'ef02')]) {
     s.client.request = async () => code;
     await assert.rejects(s.hook().prepare());
@@ -326,7 +328,7 @@ test('batch executions use only application events for the matching Safe ID', as
   ]) {
     const s = sample();
     const other = log(safe, 'ExecutionSuccess(bytes32 txHash,uint256 payment)', { txHash: otherHash, payment: 0n });
-    s.receipt.logs = Array.from(pattern, (key) => ({ p: s.product, o: s.outcome, a: other })[key]);
+    s.receipt.logs = Array.from(pattern, (key, index) => ({ ...{ p: s.product, o: s.outcome, a: other }[key], logIndex: index }));
     assert.equal((await submitSafe(s)).status, status, pattern);
   }
 });
@@ -356,7 +358,8 @@ test('a queued operation and a bridge outage have distinct read-only recovery', 
   assert.equal((await book.check(key, s.hook().wait)).status, 'confirmed');
 });
 
-test('cancellation must consume the authenticated nonce with a different on-chain execution', async () => {
+test('cancellation must consume the authenticated nonce with a different on-chain execution', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const fault of [
     'none',
     'still pending',
@@ -365,7 +368,9 @@ test('cancellation must consume the authenticated nonce with a different on-chai
     'wrong block',
     'missing event',
     'different Safe',
-    'invalid event'
+    'invalid event',
+    'mixed fork',
+    'slow history'
   ]) {
     const s = sample();
     const book = new ReceiptBook();
@@ -398,10 +403,18 @@ test('cancellation must consume the authenticated nonce with a different on-chai
       }
     };
     const verified = load('utils/safeEvidence', { './transactionLookup': lookup, '@safe-global/safe-apps-sdk': sdk });
-    s.client.getBlockNumber = async () => 10n;
-    s.client.readContract = async ({ address, functionName, args, blockNumber }) => {
+    s.client.getBlockNumber = async () => (fault === 'slow history' ? 100_009n : 10n);
+    s.client.readContract = async ({ address, functionName, args, blockNumber, blockHash: anchor, requireCanonical }) => {
       assert.equal(address, safe);
-      if (functionName === 'nonce') return fault === 'still pending' || blockNumber < 9n ? 4n : 5n;
+      if (functionName === 'nonce') {
+        if (fault === 'slow history') t.mock.timers.tick(500);
+        if (anchor) {
+          assert.equal(requireCanonical, true);
+          if (fault === 'mixed fork') return anchor === otherHash ? 5n : 6n;
+          return anchor === otherHash ? 4n : 5n;
+        }
+        return fault === 'still pending' || blockNumber < 9n ? 4n : 5n;
+      }
       assert.equal(functionName, 'getTransactionHash');
       assert.deepEqual(args, [contract, 1n, '0x1234', 0, 50000n, 10n, 0n, zero, zero, 4n]);
       return fault === 'wrong nonce' ? otherHash : safeHash;
@@ -418,10 +431,199 @@ test('cancellation must consume the authenticated nonce with a different on-chai
       async () => safeHash,
       (options, binding) => verified.readSafeExecution(s.client, s.connector, binding, options.hash)
     );
-    assert.equal(row.status, fault === 'none' ? 'cancelled' : 'unknown', fault);
+    const verifiedCancel = fault === 'none' || fault === 'slow history';
+    assert.equal(row.status, verifiedCancel ? 'cancelled' : 'unknown', fault);
     assert.equal(row.originalHash, safeHash);
     assert.equal(row.hash, safeHash);
-    if (fault === 'none') assert.equal((await submitSafe(sample(), book)).status, 'confirmed');
+    if (verifiedCancel) assert.equal((await submitSafe(sample(), book)).status, 'confirmed');
     else await assert.rejects(submitSafe(sample(), book), /pending/);
   }
+});
+
+test('a batch requires unique increasing mined log positions', async () => {
+  for (const indices of [
+    [21, 20, 22],
+    [20, 20, 21],
+    [20, -1, 21],
+    [20, undefined, 22],
+    [20, 21, 22]
+  ]) {
+    const s = sample();
+    const previous = log(safe, 'ExecutionSuccess(bytes32 indexed txHash,uint256 payment)', { txHash: otherHash, payment: 0n });
+    s.receipt.logs = [previous, s.product, s.outcome].map((row, i) => ({ ...row, logIndex: indices[i] }));
+    const status = indices[1] === 21 ? 'confirmed' : 'unknown';
+    assert.equal((await submitSafe(s)).status, status, String(indices));
+  }
+});
+
+test('only conflicting product evidence after the last Safe execution is ambiguous', async () => {
+  const s = sample();
+  const unrelated = log(contract, 'Transfer(address indexed from,address indexed to,uint256 amount)', {
+    from: executor,
+    to: safe,
+    amount: 100n
+  });
+  s.receipt.logs.push({ ...unrelated, logIndex: 2 });
+  assert.equal((await submitSafe(s)).status, 'confirmed');
+  s.receipt.logs.push({ ...s.product, logIndex: 3 });
+  assert.equal((await submitSafe(s)).status, 'unknown');
+});
+
+test('delegated direct submissions retain sender checks and sponsored sends require the exact application event', async () => {
+  for (const fault of [
+    'direct',
+    'valid',
+    'other hash',
+    'other chain',
+    'wrong sender',
+    'other application',
+    'missing',
+    'duplicate',
+    'reorg',
+    'mismatch',
+    'removed',
+    'reverted'
+  ]) {
+    const s = sample();
+    s.connector.id = s.connector.type = 'injected';
+    s.client.request = async () => '0xef0100' + contract.slice(2);
+    s.client.uid = 'sponsored-' + fault;
+    s.client.getTransaction = async () => s.transaction;
+    s.receipt.logs = [s.product];
+    if (fault === 'direct') {
+      s.receipt.from = s.transaction.from = safe;
+    }
+    if (fault === 'other hash') s.receipt.transactionHash = otherHash;
+    if (fault === 'wrong sender') s.transaction.from = contract;
+    if (fault === 'other application') s.product.address = executor;
+    if (fault === 'missing') s.receipt.logs = [];
+    if (fault === 'duplicate') s.receipt.logs.push({ ...s.product, logIndex: 1 });
+    if (fault === 'reorg') s.transaction.blockHash = otherHash;
+    if (fault === 'mismatch') s.product.data = '0x';
+    if (fault === 'removed') s.product.removed = true;
+    if (fault === 'reverted') {
+      s.receipt.status = 'reverted';
+      s.receipt.logs = [];
+    }
+    const observation = s.hook();
+    const mode = await observation.prepare();
+    assert.equal(mode, 'delegated');
+    if (fault === 'other chain') s.client.getChainId = async () => 8453;
+    const book = new ReceiptBook();
+    const row = await book.submit(
+      { ...scope, delegated: expected, label: 'submit', summary: 'request' },
+      async () => execution,
+      observation.wait
+    );
+    assert.equal(row.hash, execution);
+    assert.equal(row.status, ['valid', 'direct'].includes(fault) ? 'confirmed' : fault === 'reverted' ? 'reverted' : 'unknown', fault);
+    if (fault === 'direct') assert.equal(row.proof.nonce, 1);
+    if (fault === 'valid') assert.equal(row.proof, undefined);
+  }
+});
+
+test('sponsored execution survives delayed inclusion and reads no additional signature', async () => {
+  const s = sample();
+  s.connector.id = s.connector.type = 'injected';
+  s.client.getTransaction = async () => s.transaction;
+  const mined = s.client.getTransactionReceipt;
+  s.client.getTransactionReceipt = async () => {
+    throw Error('not indexed');
+  };
+  s.receipt.logs = [s.product];
+  let sends = 0;
+  const db = {
+    value: '[]',
+    getItem() {
+      return this.value;
+    },
+    setItem(_k, v) {
+      this.value = v;
+    }
+  };
+  const first = await new ReceiptBook(db).submit(
+    { ...scope, label: 'action', summary: 'action', delegated: expected },
+    async () => {
+      sends++;
+      return execution;
+    },
+    s.hook().wait
+  );
+  assert.equal(first.status, 'unknown');
+  s.client.getTransactionReceipt = mined;
+  const second = await new ReceiptBook(db).check(operationKey(scope), s.hook().wait);
+  assert.equal(second.status, 'confirmed');
+  assert.equal(sends, 1);
+});
+
+test('a canonical nonce increase by another sender never assigns their hash to the original', async () => {
+  const proof = { nonce: 3, height: '1', fingerprint: safeHash };
+  for (const fault of [
+    'none',
+    'conflicting fork',
+    'missing transaction',
+    'wrong block',
+    'wrong chain',
+    'incomplete',
+    'nonce not consumed'
+  ]) {
+    const s = sample();
+    s.client.getBlockNumber = async () => 9n;
+    s.client.getTransactionCount = async (args) => {
+      if (args.blockHash) {
+        assert.equal(args.requireCanonical, true);
+        if (fault === 'conflicting fork') return 6;
+        return args.blockHash === otherHash ? 3 : fault === 'nonce not consumed' ? 3 : 4;
+      }
+      return args.blockNumber === 9n ? 4 : 3;
+    };
+    s.client.getBlockTransactionCount = async () => (fault === 'incomplete' ? 2 : 1);
+    s.transaction.transactionIndex = 0;
+    if (fault === 'wrong block') s.transaction.blockHash = otherHash;
+    if (fault === 'wrong chain') s.client.getChainId = async () => 8453;
+    if (fault === 'missing transaction')
+      s.client.getBlock = async () => ({ number: 9n, hash: blockHash, parentHash: otherHash, transactions: [] });
+    const key = operationKey(scope);
+    const book = new ReceiptBook();
+    await book.submit(
+      { ...scope, delegated: expected, label: 'action', summary: 'request' },
+      async () => safeHash,
+      async (_, binding) => {
+        binding.remember(proof);
+        throw Error('unavailable');
+      }
+    );
+    const row = await book.check(key, async (opts, binding) => {
+      const recovered = await lookup.recoverByNonce(s.client, opts, binding);
+      if (!recovered) throw Error('unknown');
+      return recovered;
+    });
+    assert.equal(row.hash, safeHash);
+    assert.equal(row.status, fault === 'none' ? 'invalidated' : 'unknown', fault);
+  }
+});
+
+test('the installed client requests canonical hashes for both kinds of nonce', async () => {
+  const { createPublicClient, custom } = require('viem');
+  const seen = [];
+  const client = createPublicClient({
+    transport: custom({
+      request: async ({ method, params }) => {
+        seen.push([method, params[1]]);
+        return method === 'eth_call' ? '0x' + '0'.repeat(63) + '5' : '0x5';
+      }
+    })
+  });
+  const anchor = { blockHash, requireCanonical: true };
+  await client.readContract({
+    address: safe,
+    abi: [parseAbiItem('function nonce() view returns (uint256)')],
+    functionName: 'nonce',
+    ...anchor
+  });
+  await client.getTransactionCount({ address: safe, ...anchor });
+  assert.deepEqual(seen, [
+    ['eth_call', anchor],
+    ['eth_getTransactionCount', anchor]
+  ]);
 });

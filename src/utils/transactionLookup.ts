@@ -11,6 +11,7 @@ type Transaction = {
   value: bigint;
   blockNumber: bigint | null;
   blockHash?: Hash | null;
+  transactionIndex?: number | null;
 };
 type Receipt = {
   from: Address;
@@ -23,11 +24,14 @@ type Reader = {
   getChainId: () => Promise<number>;
   getTransaction: (args: { hash: Hash }) => Promise<Transaction>;
   getBlockNumber: () => Promise<bigint>;
-  getTransactionCount: (args: { address: Address; blockNumber: bigint }) => Promise<number>;
+  getTransactionCount: (
+    args: { address: Address; blockNumber: bigint } | { address: Address; blockHash: Hash; requireCanonical: true }
+  ) => Promise<number>;
+  getBlockTransactionCount: (args: { blockHash: Hash }) => Promise<number>;
   getBlock: (args: {
     blockNumber: bigint;
     includeTransactions: true;
-  }) => Promise<{ number: bigint; hash: Hash; transactions: Transaction[] }>;
+  }) => Promise<{ number: bigint; hash: Hash; parentHash: Hash; transactions: Transaction[] }>;
   getTransactionReceipt: (args: { hash: Hash }) => Promise<Receipt>;
 };
 type Options = Parameters<Wait>[0];
@@ -147,11 +151,58 @@ export async function nonceBlock(tip: bigint, consumed: (height: bigint) => Prom
   return low;
 }
 
-export async function recoverByNonce(client: Reader, options: Options, binding: Lookup, observe?: (tx: Transaction) => void) {
+// A sponsored authorization may consume a delegated account's nonce
+// without a transaction from that sender. This proves invalidation only.
+async function consumedByOther(client: Reader, block: Awaited<ReturnType<Reader['getBlock']>>, binding: Lookup, original: Hash) {
+  const { proof, owner } = binding;
+  if (!binding.delegated || !proof || !validBlockHash(block.parentHash) || block.hash === block.parentHash || block.number <= 0n)
+    return false;
+  const [before, after, count] = await Promise.all([
+    client.getTransactionCount({ address: owner, blockHash: block.parentHash, requireCanonical: true }),
+    client.getTransactionCount({ address: owner, blockHash: block.hash, requireCanonical: true }),
+    client.getBlockTransactionCount({ blockHash: block.hash })
+  ]);
+  if (
+    !Number.isSafeInteger(before) ||
+    before < 0 ||
+    !Number.isSafeInteger(after) ||
+    before > proof.nonce ||
+    after <= proof.nonce ||
+    !count ||
+    count !== block.transactions.length
+  )
+    return false;
+  const seen = new Set<string>();
+  for (const [index, tx] of block.transactions.entries()) {
+    assertBlock(block, tx);
+    if (
+      !validBlockHash(tx.hash) ||
+      seen.has(tx.hash.toLowerCase()) ||
+      tx.hash.toLowerCase() === original.toLowerCase() ||
+      !/^0x[0-9a-f]{40}$/i.test(tx.from) ||
+      !Number.isSafeInteger(tx.nonce) ||
+      tx.nonce < 0 ||
+      tx.transactionIndex !== index ||
+      (sameSender(tx, owner) && tx.nonce === proof.nonce)
+    )
+      return false;
+    seen.add(tx.hash.toLowerCase());
+  }
+  await verifyNetwork(client, binding);
+  return true;
+}
+
+export async function recoverByNonce(
+  client: Reader,
+  options: Options,
+  binding: Lookup,
+  observe?: (tx: Transaction) => void,
+  initial?: Transaction
+) {
   await verifyNetwork(client, binding);
   const { owner, proof } = binding;
   if (!proof) {
-    const tx = await client.getTransaction({ hash: options.hash }).catch(() => undefined);
+    const tx = initial ?? (await client.getTransaction({ hash: options.hash }).catch(() => undefined));
     if (!tx) return;
     observe?.(tx);
     await rememberOriginal(client, tx, options.hash, binding);
@@ -177,6 +228,9 @@ export async function recoverByNonce(client: Reader, options: Options, binding: 
     const candidates = block.transactions.filter(
       (candidate) => sameSender(candidate, owner) && candidate.nonce === proof.nonce && candidate.blockNumber === low
     );
+    if (!candidates.length && (await consumedByOther(client, block, binding, options.hash))) {
+      return { status: 'invalidated' as const, originalHash: options.hash };
+    }
     if (candidates.length !== 1) throw Error('No unique transaction for this nonce');
     tx = candidates[0];
     assertBlock(block, tx);
@@ -189,7 +243,7 @@ export async function recoverByNonce(client: Reader, options: Options, binding: 
   return verifyMined(tx, receipt, options, owner, proof);
 }
 
-export async function waitForBoundReceipt(client: Client & Reader, options: Options, binding: Lookup) {
+export async function waitForBoundReceipt(client: Client & Reader, options: Options, binding: Lookup, initial?: Transaction) {
   let proof = binding.proof;
   let active = true;
   const remember = (evidence: Proof) => {
@@ -206,7 +260,7 @@ export async function waitForBoundReceipt(client: Client & Reader, options: Opti
     }
     observed = tx;
   };
-  const recovered = await recoverByNonce(client, options, { ...binding, remember }, observe);
+  const recovered = await recoverByNonce(client, options, { ...binding, remember }, observe, initial);
   if (recovered) return recovered;
   let conflict = false;
   let replacement: Transaction | undefined;
