@@ -475,3 +475,56 @@ test('discover recent replacements even if the original height was unavailable',
     assert.equal((await otherBook.check(key, wait)).status, 'unknown');
   }
 });
+
+test('a delayed original receipt can be rediscovered by sender and nonce', { timeout: 6000 }, async () => {
+  for (const corrupt of [false, true]) {
+    const { client, mined } = observer(owner);
+    mined.hash = first;
+    client.uid += String(corrupt);
+    client.getTransaction = async () => ({ ...mined, input: corrupt ? '0xbeef' : mined.input });
+    let reads = 0;
+    const missing = client.getTransactionReceipt;
+    client.getTransactionReceipt = async ({ hash }) => {
+      if (++reads < 3) return missing({ hash });
+      return { from: owner, transactionHash: first, blockHash: mined.blockHash, blockNumber: mined.blockNumber, status: 'success' };
+    };
+    const row = await submit(new ReceiptBook(storage()), async () => first, hookWait(client));
+    assert.equal(reads, 3);
+    assert.equal(row.status, corrupt ? 'unknown' : 'confirmed');
+    assert.equal(row.replacement, undefined);
+  }
+});
+
+test('the nonce search recovers across a pruned exponential probe', async () => {
+  const lookup = readLookup();
+  for (const height of [1001n, 1029n, 0n, 1088n]) {
+    const { client, mined } = observer(owner);
+    const wait = async (options, binding) => (await lookup(client, options, binding)) ?? offline();
+    const db = storage();
+    client.getBlockNumber = async () => height;
+    await submit(new ReceiptBook(db), async () => first, wait);
+    const at = height === 1029n ? 1030n : 1005n;
+    client.getBlockNumber = async () => 1100n;
+    client.getTransaction = offline;
+    client.getTransactionCount = async ({ blockNumber }) => {
+      if (blockNumber < 1000n) throw Error('pruned');
+      return blockNumber < at ? 7 : 8;
+    };
+    mined.blockNumber = at;
+    client.getBlock = async ({ blockNumber }) => ({
+      number: blockNumber,
+      hash: mined.blockHash,
+      transactions: blockNumber === at ? [mined] : []
+    });
+    client.getTransactionReceipt = async () => ({
+      from: owner,
+      transactionHash: second,
+      blockNumber: at,
+      blockHash: mined.blockHash,
+      status: 'success'
+    });
+    const row = await new ReceiptBook(db).check(key, wait);
+    assert.equal(row.status, 'confirmed');
+    assert.equal(row.hash, second);
+  }
+});

@@ -1,7 +1,8 @@
 {
   "home.status.wrong-network": "请将钱包切换到以太坊网络以注册此名称。",
   "receipt.safe": "Safe 操作",
-  "receipt.safePending": "请重新连接提交时使用的 Safe 钱包以核实执行情况。无需再次签名。",
+  "receipt.safePending": "无法核实执行结果。请检查与 Safe 的连接后重试。查询状态无需签名。",
+  "receipt.safeQueued": "正在等待 Safe 中的审批或执行。其他所有者可能仍需签名。查询状态无需签名。",
   "receipt.waiting": "正在等待确认。",
   "receipt.unknown": "无法确认交易。请先检查此交易，再重新提交。",
   "receipt.confirmed": "交易已确认。",

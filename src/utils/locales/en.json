@@ -1,7 +1,8 @@
 {
   "home.status.wrong-network": "Switch your wallet to Ethereum to register this name.",
   "receipt.safe": "Safe operation",
-  "receipt.safePending": "Reconnect the submitting Safe to check execution. No further signature is needed.",
+  "receipt.safePending": "Execution could not be verified. Check your Safe connection and try again. Checking status requires no signature.",
+  "receipt.safeQueued": "Waiting for approvals or execution in Safe. Other owners may still need to sign. Checking status requires no signature.",
   "receipt.waiting": "Waiting for confirmation.",
   "receipt.unknown": "Confirmation unavailable. Check this transaction before submitting again.",
   "receipt.confirmed": "Transaction confirmed.",

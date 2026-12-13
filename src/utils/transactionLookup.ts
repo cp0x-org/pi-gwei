@@ -122,6 +122,31 @@ function verifyMined(tx: Transaction, receipt: Receipt, options: Options, owner:
   return receipt;
 }
 
+// A height saved at submission is a hint. It may be missing, post-date
+// the replacement or no longer be in the provider's state window.
+export async function nonceBlock(tip: bigint, consumed: (height: bigint) => Promise<boolean>, hint = 0n) {
+  if (tip < 0n || !(await consumed(tip))) return;
+  let high = tip;
+  let low = 0n;
+  for (let distance = 1n; high > 0n; distance *= 2n) {
+    let probe = distance < tip ? tip - distance : 0n;
+    if (probe < hint && hint < high) probe = hint;
+    // A pruned probe is only a lower bound on readable history. The
+    // caller must still verify a transaction or a nonce transition.
+    if (!(await consumed(probe).catch(() => false))) {
+      low = probe + 1n;
+      break;
+    }
+    high = probe;
+  }
+  while (low < high) {
+    const mid = (low + high) / 2n;
+    if (await consumed(mid).catch(() => false)) high = mid;
+    else low = mid + 1n;
+  }
+  return low;
+}
+
 export async function recoverByNonce(client: Reader, options: Options, binding: Lookup, observe?: (tx: Transaction) => void) {
   await verifyNetwork(client, binding);
   const { owner, proof } = binding;
@@ -141,25 +166,12 @@ export async function recoverByNonce(client: Reader, options: Options, binding: 
       if (!Number.isSafeInteger(value) || value < 0) throw Error('Invalid nonce evidence');
       return value;
     };
-    // Bracket the nonce change near the tip. A missing snapshot height
-    // must not turn a two-block lookup into an archive-state request.
-    const tip = await client.getBlockNumber();
-    let high = tip;
-    if ((await count(high)) <= proof.nonce) return;
-    let low = 0n;
-    for (let distance = 1n; high > 0n; distance *= 2n) {
-      const probe = distance < tip ? tip - distance : 0n;
-      if ((await count(probe)) <= proof.nonce) {
-        low = probe + 1n;
-        break;
-      }
-      high = probe;
-    }
-    while (low < high) {
-      const mid = (low + high) / 2n;
-      if ((await count(mid)) > proof.nonce) high = mid;
-      else low = mid + 1n;
-    }
+    const low = await nonceBlock(
+      await client.getBlockNumber(),
+      async (height) => (await count(height)) > proof.nonce,
+      BigInt(proof.height)
+    );
+    if (low === undefined) return;
     const block = await client.getBlock({ blockNumber: low, includeTransactions: true });
     if (block.number !== low || !validBlockHash(block.hash)) throw Error('Invalid nonce block');
     const candidates = block.transactions.filter(
@@ -228,7 +240,13 @@ export async function waitForBoundReceipt(client: Client & Reader, options: Opti
     if (conflict || !sameSender(receipt, binding.owner)) throw Error('Receipt does not match submitting account');
     const canonical = await included(client, receipt);
     await verifyNetwork(client, binding);
-    if (!replacement && receipt.transactionHash === options.hash) {
+    if (receipt.transactionHash === options.hash) {
+      if (replacement) {
+        verifyOriginal(replacement, options.hash, { ...binding, proof });
+        assertBlock({ number: receipt.blockNumber, hash: receipt.blockHash }, replacement);
+        if (replacement.nonce !== canonical.nonce || fingerprint(replacement) !== fingerprint(canonical))
+          throw Error('Conflicting original transaction');
+      }
       if (observed) assertBlock({ number: receipt.blockNumber, hash: receipt.blockHash }, observed);
       const original = verifyOriginal(canonical, options.hash, { ...binding, proof });
       return verifyMined(canonical, receipt, options, binding.owner, { ...original, height: String(receipt.blockNumber) });

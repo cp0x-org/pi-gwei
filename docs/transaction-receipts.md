@@ -42,10 +42,13 @@ the network explorer.
 
 | Observation | Decision |
 | --- | --- |
-| Direct account without contract code | Track the ordinary transaction and replacement nonce. |
+| Direct account, including an EIP-7702 delegation indicator | Track the ordinary transaction and replacement nonce. |
 | Safe connector | Verify the connected account and network before signing and when looking up execution. |
 | Other contract account | Decline before the signature. An ordinary sender check cannot prove this operation. |
-| Still queued, disconnected, missing event, mismatched RPC or contradictory receipt | Preserve the original ID, leave the outcome unknown and expose a retry. |
+| Queued | Keep the lock. Other Safe owners may still need to sign or execute. |
+| Disconnected, timed out, missing event, mismatched network or contradictory receipt | Keep the ID and expose a read-only retry. Never time out a signature request on this path. |
+| Cancelled by the wallet | Recompute the operation hash with the Safe contract at the supplied nonce. Check the block that consumed that nonce for a different operation. Keep the original ID without an explorer link. Incomplete proof leaves the action locked. |
+| Several operations executed together | Select a unique matching Safe ID. Accept the product event only in its interval, after the preceding Safe execution and before the matching one. |
 | Mined executor transaction | Verify the containing block, receipt, executor and Safe event for the submitted ID. A failed Safe call is a failed operation even if the executor transaction succeeded. |
 | Successful Safe execution | Require a matching SubdomainRegistered event from the registrar with the submitted parent, name, buyer, recipient, fee currency and amount. |
 
@@ -54,6 +57,11 @@ supplies an execution candidate. The event hash is in the event data in
 [Safe 1.3](https://github.com/safe-global/safe-smart-account/blob/v1.3.0/contracts/GnosisSafe.sol)
 and indexed in [Safe 1.4](https://github.com/safe-global/safe-smart-account/blob/v1.4.1/contracts/Safe.sol)
 and [Safe 1.5](https://github.com/safe-global/safe-smart-account/blob/v1.5.0/contracts/interfaces/ISafe.sol).
+
+Serve manifest.json and favicon.png from the application root with a CORS
+header for Safe. The included static server configuration covers these two
+resources. Add the app in Safe using the site origin and connect the Safe
+connector in the embedded application.
 
 Offline checks cover rejection before a hash, a synchronous double click, a
 timeout, reload, owner and network changes, late confirmation, cancellation,

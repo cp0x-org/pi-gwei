@@ -32,7 +32,7 @@ export default function ReceiptNotice({ id, transaction: tx, explorer, onCheck }
       sx={{ width: '100%', minWidth: 0, overflowWrap: 'anywhere', '& .MuiAlert-message': { minWidth: 0 } }}
     >
       <Typography variant="body2">{tx.summary}</Typography>
-      {text(tx.safe && tx.status === 'unknown' ? 'safePending' : tx.status)}
+      {text(tx.safe && tx.status === 'unknown' ? (tx.safeQueued ? 'safeQueued' : 'safePending') : tx.status)}
       <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1 }}>
         {tx.safe && (
           <Typography component="code" variant="caption" sx={{ overflowWrap: 'anywhere', minWidth: 0 }}>

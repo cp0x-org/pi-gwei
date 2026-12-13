@@ -1,8 +1,16 @@
-import { defineConfig, loadEnv } from 'vite';
+import { readFileSync } from 'node:fs';
+import { defineConfig, loadEnv, type Connect } from 'vite';
 import react from '@vitejs/plugin-react';
 import { piUiLicenses } from '@cp0x/pi-ui/vite';
 import tsconfigPaths from 'vite-tsconfig-paths';
 import svgr from 'vite-plugin-svgr';
+
+function safeResources({ middlewares }: { middlewares: Connect.Server }) {
+  middlewares.use((req, res, next) => {
+    if (/^\/(manifest\.json|favicon\.png)(?:\?|$)/.test(req.url ?? '')) res.setHeader('Access-Control-Allow-Origin', '*');
+    next();
+  });
+}
 
 export default defineConfig(({ mode }) => {
   // depending on your application, base can also be "/"
@@ -51,6 +59,14 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       piUiLicenses(),
+      {
+        name: 'safe-app-resources',
+        configureServer: safeResources,
+        configurePreviewServer: safeResources,
+        generateBundle() {
+          this.emitFile({ type: 'asset', fileName: 'favicon.png', source: readFileSync('favicon.png') });
+        }
+      },
       tsconfigPaths(),
       svgr({
         svgrOptions: {

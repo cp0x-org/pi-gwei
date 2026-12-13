@@ -1,7 +1,8 @@
 {
   "home.status.wrong-network": "Sélectionnez Ethereum dans votre portefeuille pour enregistrer ce nom.",
   "receipt.safe": "Opération Safe",
-  "receipt.safePending": "Reconnectez le Safe utilisé pour vérifier l’exécution. Aucune autre signature n’est nécessaire.",
+  "receipt.safePending": "Impossible de vérifier l’exécution. Vérifiez la connexion à votre Safe et réessayez. La vérification ne nécessite aucune signature.",
+  "receipt.safeQueued": "En attente des approbations ou de l’exécution dans Safe. D’autres propriétaires devront peut-être signer. La vérification ne nécessite aucune signature.",
   "receipt.waiting": "En attente de confirmation.",
   "receipt.unknown": "Confirmation indisponible. Vérifiez cette transaction avant tout nouvel envoi.",
   "receipt.confirmed": "Transaction confirmée.",

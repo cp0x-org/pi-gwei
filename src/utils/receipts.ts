@@ -23,7 +23,7 @@ export type Wait = (
     }) => void;
   },
   binding: Lookup
-) => Promise<Receipt>;
+) => Promise<Receipt | { safeHash: Hash; status: 'queued' | 'cancelled'; transactionHash?: never }>;
 
 export type Tracked = Intent & {
   originalHash: Hash;
@@ -32,6 +32,7 @@ export type Tracked = Intent & {
   replacement?: Replacement;
   proof?: Proof;
   volatile?: boolean;
+  safeQueued?: boolean;
 };
 
 export const operationKey = (scope: Scope) => [scope.chainId, scope.owner.toLowerCase(), scope.operation].join(':');
@@ -159,7 +160,7 @@ export class ReceiptBook {
   }
 
   private async observe(initial: Tracked, wait: Wait) {
-    let row = initial.status === 'waiting' ? initial : this.save({ ...initial, status: 'waiting' });
+    let row = initial.status === 'waiting' ? initial : this.save({ ...initial, status: 'waiting', safeQueued: undefined });
     let ambiguous = false;
     let candidate: { hash: Hash; replacement: Replacement; status: Receipt['status'] } | undefined;
     try {
@@ -192,6 +193,12 @@ export class ReceiptBook {
           }
         }
       );
+      if (receipt.status === 'queued' || receipt.status === 'cancelled') {
+        if (!row.safe || ambiguous || candidate || receipt.safeHash !== row.originalHash || receipt.transactionHash !== undefined) {
+          return this.save({ ...row, status: 'unknown' });
+        }
+        return this.save(receipt.status === 'queued' ? { ...row, status: 'unknown', safeQueued: true } : { ...row, status: 'cancelled' });
+      }
       if (row.safe !== undefined) {
         if (
           ambiguous ||

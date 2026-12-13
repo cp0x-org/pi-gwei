@@ -299,3 +299,129 @@ test('wallet support and network checks precede the signature request', async ()
   s.client.getChainId = async () => 8453;
   await assert.rejects(s.hook().prepare());
 });
+
+test('delegation indicators permit direct sends, arbitrary bytecode cannot', async () => {
+  const s = sample();
+  s.connector.id = s.connector.type = 'injected';
+  const marker = '0xef0100' + contract.slice(2);
+  s.client.request = async () => marker;
+  assert.equal(await s.hook().prepare(), 'direct');
+  for (const code of [marker + '00', marker.slice(0, -2), marker.replace('ef01', 'ef02')]) {
+    s.client.request = async () => code;
+    await assert.rejects(s.hook().prepare());
+  }
+});
+
+const submitSafe = (s, book = new ReceiptBook()) =>
+  book.submit({ ...scope, label: 'action', summary: 'intent', safe: expected }, async () => safeHash, s.hook().wait);
+
+test('batch executions use only application events for the matching Safe ID', async () => {
+  for (const [pattern, status] of [
+    ['papo', 'confirmed'],
+    ['popa', 'confirmed'],
+    ['pao', 'unknown'],
+    ['opa', 'unknown'],
+    ['popo', 'unknown'],
+    ['poo', 'unknown']
+  ]) {
+    const s = sample();
+    const other = log(safe, 'ExecutionSuccess(bytes32 txHash,uint256 payment)', { txHash: otherHash, payment: 0n });
+    s.receipt.logs = Array.from(pattern, (key) => ({ p: s.product, o: s.outcome, a: other })[key]);
+    assert.equal((await submitSafe(s)).status, status, pattern);
+  }
+});
+
+test('a queued operation and a bridge outage have distinct read-only recovery', async (t) => {
+  const s = sample();
+  const book = new ReceiptBook();
+  const key = operationKey(scope);
+  const original = s.provider.request;
+  const terminal = { ...s.details };
+  s.details.status = 100;
+  delete s.details.receipts;
+  const queued = await submitSafe(s, book);
+  assert.equal(queued.status, 'unknown');
+  assert.equal(queued.safeQueued, true);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  s.provider.request = async (request) => (request.method === 'wallet_getCallsStatus' ? new Promise(() => {}) : original(request));
+  const result = book.check(key, s.hook().wait);
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(16000);
+  const row = await result;
+  assert.equal(row.status, 'unknown');
+  assert.ok(!row.safeQueued && !book.isSigning(key));
+  assert.equal(row.hash, safeHash);
+  s.provider.request = original;
+  Object.assign(s.details, terminal);
+  assert.equal((await book.check(key, s.hook().wait)).status, 'confirmed');
+});
+
+test('cancellation must consume the authenticated nonce with a different on-chain execution', async () => {
+  for (const fault of [
+    'none',
+    'still pending',
+    'wrong nonce',
+    'same operation',
+    'wrong block',
+    'missing event',
+    'different Safe',
+    'invalid event'
+  ]) {
+    const s = sample();
+    const book = new ReceiptBook();
+    const zero = '0x' + '0'.repeat(40);
+    s.details.status = 400;
+    delete s.details.receipts;
+    const data = {
+      safeAddress: fault === 'different Safe' ? executor : safe,
+      txStatus: 'CANCELLED',
+      txData: { to: { value: contract }, value: '1', hexData: '0x1234', operation: 0 },
+      detailedExecutionInfo: {
+        type: 'MULTISIG',
+        nonce: 4,
+        safeTxGas: '50000',
+        baseGas: '10',
+        gasPrice: '0',
+        gasToken: zero,
+        refundReceiver: { value: zero },
+        safeTxHash: safeHash
+      }
+    };
+    const sdk = {
+      default: class {
+        txs = {
+          getBySafeTxHash: async (id) => {
+            assert.equal(id, safeHash);
+            return data;
+          }
+        };
+      }
+    };
+    const verified = load('utils/safeEvidence', { './transactionLookup': lookup, '@safe-global/safe-apps-sdk': sdk });
+    s.client.getBlockNumber = async () => 10n;
+    s.client.readContract = async ({ address, functionName, args, blockNumber }) => {
+      assert.equal(address, safe);
+      if (functionName === 'nonce') return fault === 'still pending' || blockNumber < 9n ? 4n : 5n;
+      assert.equal(functionName, 'getTransactionHash');
+      assert.deepEqual(args, [contract, 1n, '0x1234', 0, 50000n, 10n, 0n, zero, zero, 4n]);
+      return fault === 'wrong nonce' ? otherHash : safeHash;
+    };
+    const consumed = log(safe, 'ExecutionSuccess(bytes32 indexed txHash,uint256 payment)', {
+      txHash: fault === 'same operation' ? safeHash : otherHash,
+      payment: 0n
+    });
+    if (fault === 'wrong block') consumed.blockHash = otherHash;
+    if (fault === 'invalid event') consumed.data = '0x';
+    s.client.getLogs = async () => (fault === 'missing event' ? [] : [consumed]);
+    const row = await book.submit(
+      { ...scope, label: 'action', summary: 'intent', safe: expected },
+      async () => safeHash,
+      (options, binding) => verified.readSafeExecution(s.client, s.connector, binding, options.hash)
+    );
+    assert.equal(row.status, fault === 'none' ? 'cancelled' : 'unknown', fault);
+    assert.equal(row.originalHash, safeHash);
+    assert.equal(row.hash, safeHash);
+    if (fault === 'none') assert.equal((await submitSafe(sample(), book)).status, 'confirmed');
+    else await assert.rejects(submitSafe(sample(), book), /pending/);
+  }
+});

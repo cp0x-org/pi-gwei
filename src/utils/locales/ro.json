@@ -1,7 +1,8 @@
 {
   "home.status.wrong-network": "Comută portofelul pe Ethereum pentru a înregistra acest nume.",
   "receipt.safe": "Operațiune Safe",
-  "receipt.safePending": "Reconectează contul Safe inițial pentru a verifica execuția. Nu este necesară o nouă semnătură.",
+  "receipt.safePending": "Execuția nu a putut fi verificată. Verifică conexiunea la Safe și încearcă din nou. Verificarea nu necesită semnătură.",
+  "receipt.safeQueued": "Se așteaptă aprobările sau execuția în Safe. Poate fi nevoie de semnăturile altor proprietari. Verificarea nu necesită semnătură.",
   "receipt.waiting": "Se așteaptă confirmarea.",
   "receipt.unknown": "Confirmarea nu este disponibilă. Verifică această tranzacție înainte de a o retrimite.",
   "receipt.confirmed": "Tranzacție confirmată.",
