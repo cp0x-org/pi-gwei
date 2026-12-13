@@ -32,10 +32,15 @@ export default function ReceiptNotice({ id, transaction: tx, explorer, onCheck }
       sx={{ width: '100%', minWidth: 0, overflowWrap: 'anywhere', '& .MuiAlert-message': { minWidth: 0 } }}
     >
       <Typography variant="body2">{tx.summary}</Typography>
-      {text(tx.status)}
+      {text(tx.safe && tx.status === 'unknown' ? 'safePending' : tx.status)}
       <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1 }}>
-        {link(tx.hash, 'view')}
-        {tx.originalHash !== tx.hash && link(tx.originalHash, 'original')}
+        {tx.safe && (
+          <Typography component="code" variant="caption" sx={{ overflowWrap: 'anywhere', minWidth: 0 }}>
+            {text('safe')} {tx.originalHash}
+          </Typography>
+        )}
+        {(!tx.safe || tx.originalHash !== tx.hash) && link(tx.hash, 'view')}
+        {!tx.safe && tx.originalHash !== tx.hash && link(tx.originalHash, 'original')}
         {tx.status === 'unknown' && (
           <Button size="small" type="button" onClick={onCheck}>
             {text('check')}

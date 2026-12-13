@@ -20,6 +20,7 @@ type Receipt = {
   status: 'success' | 'reverted';
 };
 type Reader = {
+  getChainId: () => Promise<number>;
   getTransaction: (args: { hash: Hash }) => Promise<Transaction>;
   getBlockNumber: () => Promise<bigint>;
   getTransactionCount: (args: { address: Address; blockNumber: bigint }) => Promise<number>;
@@ -62,6 +63,38 @@ async function rememberOriginal(client: Reader, tx: Transaction, hash: Hash, bin
   }
 }
 
+const validBlockHash = (value: unknown): value is Hash =>
+  typeof value === 'string' && /^0x[0-9a-f]{64}$/i.test(value) && !/^0x0+$/i.test(value);
+
+async function verifyNetwork(client: Reader, binding: Lookup) {
+  if (!Number.isSafeInteger(binding.chainId) || binding.chainId <= 0 || (await client.getChainId()) !== binding.chainId)
+    throw Error('RPC is not on the submitting network');
+}
+
+function assertBlock(block: { number: bigint; hash: Hash }, tx: Transaction) {
+  if (
+    typeof block.number !== 'bigint' ||
+    block.number < 0n ||
+    !validBlockHash(block.hash) ||
+    tx.blockNumber !== block.number ||
+    tx.blockHash !== block.hash
+  )
+    throw Error('Conflicting mined block');
+}
+
+// Always read the containing block, including for a receipt returned before
+// the watcher has loaded the original transaction.
+export async function included(client: Reader, receipt: Receipt) {
+  if (typeof receipt.blockNumber !== 'bigint' || receipt.blockNumber < 0n || !validBlockHash(receipt.blockHash))
+    throw Error('Missing mined block');
+  const block = await client.getBlock({ blockNumber: receipt.blockNumber, includeTransactions: true });
+  const rows = block.transactions.filter((tx) => tx.hash === receipt.transactionHash);
+  if (block.number !== receipt.blockNumber || block.hash !== receipt.blockHash || rows.length !== 1)
+    throw Error('Transaction not in the receipt block');
+  assertBlock(block, rows[0]);
+  return rows[0];
+}
+
 function verifyMined(tx: Transaction, receipt: Receipt, options: Options, owner: Address, proof: Proof) {
   if (
     (receipt.status !== 'success' && receipt.status !== 'reverted') ||
@@ -71,7 +104,7 @@ function verifyMined(tx: Transaction, receipt: Receipt, options: Options, owner:
     tx.hash !== receipt.transactionHash ||
     tx.blockNumber == null ||
     tx.blockNumber !== receipt.blockNumber ||
-    !tx.blockHash ||
+    !validBlockHash(tx.blockHash) ||
     tx.blockHash !== receipt.blockHash
   )
     throw Error('Conflicting replacement receipt');
@@ -89,11 +122,13 @@ function verifyMined(tx: Transaction, receipt: Receipt, options: Options, owner:
   return receipt;
 }
 
-export async function recoverByNonce(client: Reader, options: Options, binding: Lookup) {
+export async function recoverByNonce(client: Reader, options: Options, binding: Lookup, observe?: (tx: Transaction) => void) {
+  await verifyNetwork(client, binding);
   const { owner, proof } = binding;
   if (!proof) {
     const tx = await client.getTransaction({ hash: options.hash }).catch(() => undefined);
     if (!tx) return;
+    observe?.(tx);
     await rememberOriginal(client, tx, options.hash, binding);
     return;
   }
@@ -106,29 +141,39 @@ export async function recoverByNonce(client: Reader, options: Options, binding: 
       if (!Number.isSafeInteger(value) || value < 0) throw Error('Invalid nonce evidence');
       return value;
     };
-    let high = await client.getBlockNumber();
+    // Bracket the nonce change near the tip. A missing snapshot height
+    // must not turn a two-block lookup into an archive-state request.
+    const tip = await client.getBlockNumber();
+    let high = tip;
     if ((await count(high)) <= proof.nonce) return;
-    // Locate the block which consumed this sender's nonce, without using a timestamp.
-    let low = BigInt(proof.height);
-    if (low > high || (low > 0n && (await count(low - 1n)) > proof.nonce)) low = 0n;
+    let low = 0n;
+    for (let distance = 1n; high > 0n; distance *= 2n) {
+      const probe = distance < tip ? tip - distance : 0n;
+      if ((await count(probe)) <= proof.nonce) {
+        low = probe + 1n;
+        break;
+      }
+      high = probe;
+    }
     while (low < high) {
       const mid = (low + high) / 2n;
       if ((await count(mid)) > proof.nonce) high = mid;
       else low = mid + 1n;
     }
     const block = await client.getBlock({ blockNumber: low, includeTransactions: true });
-    if (block.number !== low || !block.hash) return;
+    if (block.number !== low || !validBlockHash(block.hash)) throw Error('Invalid nonce block');
     const candidates = block.transactions.filter(
       (candidate) => sameSender(candidate, owner) && candidate.nonce === proof.nonce && candidate.blockNumber === low
     );
-    if (candidates.length !== 1) return;
+    if (candidates.length !== 1) throw Error('No unique transaction for this nonce');
     tx = candidates[0];
-    if (tx.blockHash !== block.hash) return;
+    assertBlock(block, tx);
     receipt = await client.getTransactionReceipt({ hash: tx.hash });
   } catch {
     // A provider without historical state can still serve the original receipt.
     return;
   }
+  await verifyNetwork(client, binding);
   return verifyMined(tx, receipt, options, owner, proof);
 }
 
@@ -141,7 +186,15 @@ export async function waitForBoundReceipt(client: Client & Reader, options: Opti
     proof = evidence;
     binding.remember(evidence);
   };
-  const recovered = await recoverByNonce(client, options, { ...binding, remember });
+  let observed: Transaction | undefined;
+  const observe = (tx: Transaction) => {
+    if (tx.blockNumber == null && tx.blockHash == null) return;
+    if (typeof tx.blockNumber !== 'bigint' || !validBlockHash(tx.blockHash) || (observed && observed.blockHash !== tx.blockHash)) {
+      throw Error('Contradictory transaction block');
+    }
+    observed = tx;
+  };
+  const recovered = await recoverByNonce(client, options, { ...binding, remember }, observe);
   if (recovered) return recovered;
   let conflict = false;
   let replacement: Transaction | undefined;
@@ -153,7 +206,8 @@ export async function waitForBoundReceipt(client: Client & Reader, options: Opti
     getTransaction: async ({ hash }: { hash: Hash }) => {
       const tx = await client.getTransaction({ hash });
       try {
-        await rememberOriginal(client, tx, options.hash, { owner: binding.owner, proof, remember });
+        observe(tx);
+        await rememberOriginal(client, tx, options.hash, { ...binding, proof, remember });
       } catch {
         conflict = true;
       }
@@ -172,9 +226,25 @@ export async function waitForBoundReceipt(client: Client & Reader, options: Opti
       }
     });
     if (conflict || !sameSender(receipt, binding.owner)) throw Error('Receipt does not match submitting account');
-    if (!replacement && receipt.transactionHash === options.hash) return receipt;
-    if (!proof || !replacement) throw Error('Replacement evidence unavailable');
-    return verifyMined(replacement, receipt, options, binding.owner, proof);
+    const canonical = await included(client, receipt);
+    await verifyNetwork(client, binding);
+    if (!replacement && receipt.transactionHash === options.hash) {
+      if (observed) assertBlock({ number: receipt.blockNumber, hash: receipt.blockHash }, observed);
+      const original = verifyOriginal(canonical, options.hash, { ...binding, proof });
+      return verifyMined(canonical, receipt, options, binding.owner, { ...original, height: String(receipt.blockNumber) });
+    }
+    if (
+      !proof ||
+      !replacement ||
+      observed ||
+      replacement.hash !== canonical.hash ||
+      replacement.nonce !== canonical.nonce ||
+      !sameSender(replacement, binding.owner) ||
+      fingerprint(replacement) !== fingerprint(canonical)
+    )
+      throw Error('Replacement evidence unavailable');
+    assertBlock({ number: receipt.blockNumber, hash: receipt.blockHash }, replacement);
+    return verifyMined(canonical, receipt, options, binding.owner, proof);
   } finally {
     active = false;
   }

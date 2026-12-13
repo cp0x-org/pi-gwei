@@ -1,15 +1,17 @@
 import type { Address, Hash } from 'viem';
 
 export type Scope = { owner: Address; chainId: number; operation: string };
-export type Intent = Scope & { label: string; summary: string };
+import type { SafeIntent } from './safeEvidence';
+export type Intent = Scope & { label: string; summary: string; safe?: SafeIntent };
 export type ReceiptStatus = 'waiting' | 'unknown' | 'confirmed' | 'reverted' | 'cancelled' | 'replaced';
 type Replacement = 'repriced' | 'cancelled' | 'replaced';
 interface Receipt {
+  safeHash?: Hash;
   transactionHash: Hash;
   status: 'success' | 'reverted';
 }
 export type Proof = { nonce: number; height: string; fingerprint: Hash };
-export type Lookup = { owner: Address; proof?: Proof; remember: (proof: Proof) => void };
+export type Lookup = { safe?: SafeIntent; owner: Address; chainId: number; proof?: Proof; remember: (proof: Proof) => void };
 export type Wait = (
   options: {
     hash: Hash;
@@ -62,6 +64,13 @@ function validRecord(value: unknown): value is Tracked {
   );
 }
 
+function durable(row: Tracked): Tracked {
+  if (row.volatile === undefined) return row;
+  const value = { ...row };
+  delete value.volatile;
+  return value;
+}
+
 type StoragePort = Pick<Storage, 'getItem' | 'setItem'>;
 const storageKey = 'pi-gwei:receipts:v1';
 
@@ -77,7 +86,7 @@ export class ReceiptBook {
     try {
       this.storage = storage ?? window.sessionStorage;
       const saved = JSON.parse(this.storage.getItem(storageKey) ?? '[]');
-      if (Array.isArray(saved)) this.rows = saved.filter(validRecord);
+      if (Array.isArray(saved)) this.rows = saved.filter(validRecord).map(durable);
     } catch {
       // A blocked storage API cannot make a submitted hash disappear from memory.
       this.storage = undefined;
@@ -108,7 +117,10 @@ export class ReceiptBook {
     this.rows = [row, ...this.rows.filter((r) => operationKey(r) !== key || r.originalHash !== row.originalHash)];
     try {
       if (!this.storage) throw new Error('Session storage unavailable');
-      this.storage.setItem(storageKey, JSON.stringify(this.rows));
+      const records = this.rows.map(durable);
+      this.storage.setItem(storageKey, JSON.stringify(records));
+      this.rows = records;
+      row = records[0];
     } catch {
       row = { ...row, volatile: true };
       this.rows[0] = row;
@@ -172,12 +184,27 @@ export class ReceiptBook {
         },
         {
           owner: row.owner,
+          safe: row.safe,
+          chainId: row.chainId,
           proof: row.proof,
           remember: (proof) => {
             row = this.save({ ...row, proof });
           }
         }
       );
+      if (row.safe !== undefined) {
+        if (
+          ambiguous ||
+          candidate ||
+          receipt.safeHash !== row.originalHash ||
+          !validHash(receipt.transactionHash) ||
+          receipt.transactionHash === row.originalHash ||
+          !['success', 'reverted'].includes(receipt.status)
+        ) {
+          return this.save({ ...row, status: 'unknown' });
+        }
+        return this.save({ ...row, hash: receipt.transactionHash, status: receipt.status === 'success' ? 'confirmed' : 'reverted' });
+      }
       if (
         ambiguous ||
         receipt.transactionHash !== (candidate?.hash ?? row.hash) ||

@@ -25,6 +25,36 @@ A replacement must match the mined receipt, including its status and block.
 Keep the original binding when a provider returns a contradictory or incomplete
 receipt, so a subsequent check can verify the same nonce.
 
+The RPC must report the original network before recovery and after
+the block read. The transaction, receipt and containing block must agree.
+Search for a consumed nonce backwards from the latest block, then narrow
+the resulting interval. Verify the transaction again after a reload.
+A storage warning lasts only while the in-memory state is newer than
+the last successful write.
+
+## Connected Safe
+
+The Safe connector returns a Safe operation ID. Keep it with the exact
+application intent, separately from the execution transaction hash. Ask
+the same Safe for `wallet_getCallsStatus` on a read-only retry. No recovery
+step requests another signature. Only a verified execution hash links to
+the network explorer.
+
+| Observation | Decision |
+| --- | --- |
+| Direct account without contract code | Track the ordinary transaction and replacement nonce. |
+| Safe connector | Verify the connected account and network before signing and when looking up execution. |
+| Other contract account | Decline before the signature. An ordinary sender check cannot prove this operation. |
+| Still queued, disconnected, missing event, mismatched RPC or contradictory receipt | Preserve the original ID, leave the outcome unknown and expose a retry. |
+| Mined executor transaction | Verify the containing block, receipt, executor and Safe event for the submitted ID. A failed Safe call is a failed operation even if the executor transaction succeeded. |
+| Successful Safe execution | Require a matching SubdomainRegistered event from the registrar with the submitted parent, name, buyer, recipient, fee currency and amount. |
+
+The [Safe provider](https://github.com/safe-global/safe-apps-sdk/blob/main/packages/safe-apps-provider/src/provider.ts)
+supplies an execution candidate. The event hash is in the event data in
+[Safe 1.3](https://github.com/safe-global/safe-smart-account/blob/v1.3.0/contracts/GnosisSafe.sol)
+and indexed in [Safe 1.4](https://github.com/safe-global/safe-smart-account/blob/v1.4.1/contracts/Safe.sol)
+and [Safe 1.5](https://github.com/safe-global/safe-smart-account/blob/v1.5.0/contracts/interfaces/ISafe.sol).
+
 Offline checks cover rejection before a hash, a synchronous double click, a
 timeout, reload, owner and network changes, late confirmation, cancellation,
 replacement and a reverted receipt. No account credentials or live writes.

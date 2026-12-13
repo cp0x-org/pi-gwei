@@ -154,15 +154,20 @@ test('recover a mined replacement from verified sender and nonce after losing th
   const book = new ReceiptBook(db);
   const otherAddress = '0x' + 'c'.repeat(40);
   const tx = { hash: first, nonce: 17, from: owner, to: otherAddress, input: '0xaabb', value: 23n, blockNumber: null };
-  const mined = { ...tx, hash: second, blockNumber: 109n, blockHash: '0xblock' };
+  const mined = { ...tx, hash: second, blockNumber: 109n, blockHash: '0x' + 'b'.repeat(64) };
   const client = {
+    getChainId: async () => 1,
     getTransaction: async () => tx,
     getBlockNumber: async () => 100n,
     getTransactionCount: async ({ blockNumber }) => (blockNumber < 109n ? 17 : 18),
-    getBlock: async ({ blockNumber }) => ({ number: blockNumber, hash: '0xblock', transactions: blockNumber === 109n ? [mined] : [] }),
+    getBlock: async ({ blockNumber }) => ({
+      number: blockNumber,
+      hash: '0x' + 'b'.repeat(64),
+      transactions: blockNumber === 109n ? [mined] : []
+    }),
     getTransactionReceipt: async ({ hash }) => ({
       transactionHash: hash,
-      blockHash: '0xblock',
+      blockHash: '0x' + 'b'.repeat(64),
       blockNumber: 109n,
       from: owner,
       status: 'success'
@@ -198,7 +203,8 @@ function hookWait(client) {
   };
   const lookup = load('utils/transactionLookup', {});
   return load('hooks/useReceipt', {
-    wagmi: { usePublicClient: () => client },
+    wagmi: { usePublicClient: () => client, useAccount: () => ({ address: owner, chainId: 1 }) },
+    'utils/safeEvidence': load('utils/safeEvidence', { './transactionLookup': lookup }),
     react: { useCallback: (f) => f, useEffect() {}, useSyncExternalStore: () => undefined },
     'utils/receipts': { receipts: {}, operationKey, unresolved },
     'utils/transactionLookup': lookup
@@ -215,6 +221,7 @@ function observer(sender, { delayed = false, failAfterRead = false } = {}) {
   const client = {
     uid: 'receipt-' + sender + String(delayed) + String(failAfterRead),
     chain: { id: 1 },
+    getChainId: async () => 1,
     getBlockNumber: async () => 99n,
     getBlock: async () => ({ number: 99n, hash: blockHash, transactions: [mined] }),
     getTransaction: async () => {
@@ -369,4 +376,102 @@ test('a storage error cannot be confused with a failed on-chain transaction', as
   assert.equal(value.volatile, true);
   assert.equal(book.latest(key).hash, first);
   assert.equal((await book.check(key, success)).status, 'confirmed');
+});
+
+test('a new observation clears the in-memory storage warning once the journal is durable', async () => {
+  const db = storage();
+  const write = db.setItem;
+  let failing = true;
+  db.setItem = (k, v) => {
+    if (failing) throw Error('unavailable');
+    write(k, v);
+  };
+  const book = new ReceiptBook(db);
+  const uncertain = await submit(book, async () => first, offline);
+  assert.equal(uncertain.volatile, true);
+  failing = false;
+  const confirmed = await book.check(key, success);
+  assert.equal(confirmed.status, 'confirmed');
+  assert.equal(!!confirmed.volatile, false);
+  assert.equal(!!new ReceiptBook(db).latest(key).volatile, false);
+});
+
+test('a receipt needs the original transaction in its canonical block', { timeout: 6000 }, async () => {
+  for (const fault of ['none', 'missing', 'wrong hash', 'wrong height', 'wrong block', 'missing transaction', 'rpc network']) {
+    const { client, mined } = observer(owner);
+    const blockHash = mined.blockHash;
+    const original = { ...mined, hash: first };
+    client.getTransaction = async () => original;
+    client.getChainId = async () => (fault === 'rpc network' ? 8453 : 1);
+    client.getBlock = async () => ({
+      number: 99n,
+      hash: fault === 'wrong block' ? second : blockHash,
+      transactions: fault === 'missing transaction' ? [] : [original]
+    });
+    client.getTransactionReceipt = async () => ({
+      from: owner,
+      transactionHash: first,
+      status: 'success',
+      blockNumber: fault === 'missing' ? null : fault === 'wrong height' ? 100n : 99n,
+      blockHash: fault === 'missing' ? null : fault === 'wrong hash' ? second : blockHash
+    });
+    const row = await submit(new ReceiptBook(storage()), async () => first, hookWait(client));
+    assert.equal(row.status, fault === 'none' ? 'confirmed' : 'unknown', fault);
+  }
+});
+
+test('a replacement must agree with the containing block, even through the fallback', { timeout: 6000 }, async () => {
+  const { client, mined } = observer(owner);
+  client.getBlock = async () => ({ number: 99n, hash: second, transactions: [mined] });
+  const row = await submit(new ReceiptBook(storage()), async () => first, hookWait(client));
+  assert.equal(row.status, 'unknown');
+  assert.equal(row.hash, first);
+});
+
+test('discover recent replacements even if the original height was unavailable', async () => {
+  const lookup = readLookup();
+  for (const start of [0n, 10n, 1099n]) {
+    const { client, mined } = observer(owner);
+    client.getBlockNumber = async () => start;
+    const db = storage();
+    const wait = async (options, binding) => (await lookup(client, options, binding)) ?? offline();
+    const row = await submit(new ReceiptBook(db), async () => first, wait);
+    assert.equal(row.status, 'unknown');
+    client.getBlockNumber = async () => 1100n;
+    client.getTransaction = offline;
+    const probes = [];
+    client.getTransactionCount = async ({ blockNumber }) => {
+      probes.push(blockNumber);
+      if (blockNumber < 1000n) throw Error('pruned');
+      return blockNumber < 1098n ? 7 : 8;
+    };
+    mined.blockNumber = 1098n;
+    client.getBlock = async ({ blockNumber }) => ({
+      number: blockNumber,
+      hash: mined.blockHash,
+      transactions: blockNumber === 1098n ? [mined] : []
+    });
+    client.getTransactionReceipt = async () => ({
+      from: owner,
+      transactionHash: second,
+      status: 'success',
+      blockNumber: 1098n,
+      blockHash: mined.blockHash
+    });
+    const done = await new ReceiptBook(db).check(key, wait);
+    assert.equal(done.status, 'confirmed');
+    assert.equal(done.hash, second);
+    assert.ok(probes.every((n) => n >= 1000n));
+    client.getChainId = async () => 8453;
+    const otherBook = new ReceiptBook(storage());
+    await submit(
+      otherBook,
+      async () => first,
+      async (_, binding) => {
+        binding.remember(row.proof);
+        throw Error('offline');
+      }
+    );
+    assert.equal((await otherBook.check(key, wait)).status, 'unknown');
+  }
 });

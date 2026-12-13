@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
-import { usePublicClient } from 'wagmi';
+import { useAccount, usePublicClient } from 'wagmi';
+import { submissionMode, readSafeExecution } from 'utils/safeEvidence';
 import { waitForBoundReceipt } from 'utils/transactionLookup';
 import { operationKey, receipts, unresolved, type Scope, type Wait } from 'utils/receipts';
 
@@ -7,6 +8,19 @@ export function useReceipt(scope: Scope | undefined) {
   const key = scope ? operationKey(scope) : '';
   const chainId = scope?.chainId;
   const client = usePublicClient({ chainId });
+  const account = useAccount();
+  const connector = account.connector;
+  const prepare = async () => {
+    if (
+      !client ||
+      !scope ||
+      account.chainId !== chainId ||
+      account.address?.toLowerCase() !== scope.owner.toLowerCase() ||
+      client.chain.id !== chainId
+    )
+      throw Error('The submitting wallet or network is unavailable.');
+    return submissionMode(client, scope, connector);
+  };
   const snapshot = useCallback(() => (key ? receipts.latest(key) : undefined), [key]);
   const transaction = useSyncExternalStore(receipts.subscribe, snapshot, () => undefined);
   const signing = useSyncExternalStore(
@@ -17,9 +31,11 @@ export function useReceipt(scope: Scope | undefined) {
   const wait = useCallback<Wait>(
     async (options, binding) => {
       if (!client || client.chain.id !== chainId) throw new Error('Original network is unavailable');
+      if (binding.chainId !== chainId) throw Error('Unexpected receipt network');
+      if (binding.safe !== undefined) return readSafeExecution(client, connector, binding, options.hash);
       return waitForBoundReceipt(client, options, binding);
     },
-    [client, chainId]
+    [client, chainId, connector]
   );
   const check = useCallback(() => receipts.check(key, wait), [key, wait]);
 
@@ -30,5 +46,5 @@ export function useReceipt(scope: Scope | undefined) {
   }, [transaction, check]);
 
   const explorer = client?.chain.id === chainId ? client?.chain.blockExplorers?.default.url : undefined;
-  return { key, transaction, wait, check, explorer, signing, pending: unresolved(transaction) };
+  return { key, transaction, wait, check, explorer, signing, prepare, pending: unresolved(transaction) };
 }

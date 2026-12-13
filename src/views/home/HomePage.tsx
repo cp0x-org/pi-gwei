@@ -199,8 +199,25 @@ export default function HomePage() {
 
       // 3) Register the subdomain: register(parentId, label)
       setStatus({ kind: 'working', message: { id: 'home.status.submitting', values: { name: fullName } } });
+      const mode = await observation.prepare();
+      if (current !== request.current) return;
       const receipt = await receipts.submit(
-        { ...scope, label: 'register', summary: fullName },
+        {
+          ...scope,
+          label: 'register',
+          summary: fullName,
+          safe:
+            mode === 'safe'
+              ? {
+                  kind: 'register',
+                  target: appConfig.subdomainRegistrarAddress,
+                  label,
+                  parent: parentId.toString(),
+                  feeToken,
+                  price: price.toString()
+                }
+              : undefined
+        },
         () =>
           writeContractAsync({
             account: address,
