@@ -1,4 +1,4 @@
-import { useMemo, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react';
 import { FormattedMessage, useIntl } from 'react-intl';
 
 // web3
@@ -24,6 +24,9 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 // project imports
 import subdomainsImage from 'assets/images/subdomains.png';
 import { getAppConfig } from '@/app-config';
+import { useReceipt } from 'hooks/useReceipt';
+import ReceiptNotice from 'components/ReceiptNotice';
+import { receipts } from 'utils/receipts';
 import nameNFTAbi from '@/abi/NameNFT.json';
 import subdomainRegistrarAbi from '@/abi/SubdomainRegistrar.json';
 
@@ -40,16 +43,14 @@ type Status =
   | { kind: 'working'; message: StatusMessage }
   // `field: 'name'` marks errors caused by what was typed in the name input, so the
   // input can be flagged with aria-invalid instead of every unrelated failure.
-  | { kind: 'error'; message: StatusMessage; field?: 'name' }
-  | { kind: 'success'; message: StatusMessage; txHash: `0x${string}` };
+  | { kind: 'error'; message: StatusMessage; field?: 'name' };
 
 // Ids used to wire controls to their status/description in the accessibility tree.
 const NAME_INPUT_ID = 'mint-name-input';
 const MINT_STATUS_ID = 'mint-status';
 const ABOUT_HEADING_ID = 'about-gwei-heading';
 
-/** 0x1234…abcd — used in accessible names so each transaction link is distinguishable. */
-const shortenHash = (hash: string) => `${hash.slice(0, 6)}…${hash.slice(-4)}`;
+const RECEIPT_ID = 'mint-receipt';
 
 // Registrar.config(parentId) tuple shape
 type RegistrarConfig = readonly [
@@ -101,8 +102,24 @@ export default function HomePage() {
 
   const intl = useIntl();
   const appConfig = getAppConfig();
-  const { address, isConnected } = useAccount();
-  const publicClient = usePublicClient();
+  const { address, isConnected, chainId: walletChainId } = useAccount();
+  const publicClient = usePublicClient({ chainId: appConfig.chainId });
+  const scope = address
+    ? {
+        owner: address,
+        chainId: appConfig.chainId,
+        operation: 'register:' + appConfig.subdomainRegistrarAddress.toLowerCase() + ':' + appConfig.parentId
+      }
+    : undefined;
+  const observation = useReceipt(scope);
+  const { transaction, pending, explorer, check } = observation;
+  const request = useRef<symbol | null>(null);
+  useEffect(() => {
+    setStatus({ kind: 'idle' });
+    return () => {
+      request.current = null;
+    };
+  }, [observation.key, walletChainId]);
   const { writeContractAsync } = useWriteContract();
 
   const parentId = useMemo(() => BigInt(appConfig.parentId), [appConfig.parentId]);
@@ -121,9 +138,10 @@ export default function HomePage() {
     return label;
   };
 
-  const working = status.kind === 'working';
+  const working = status.kind === 'working' || observation.signing;
 
   const handleSubmit = async () => {
+    if (working || pending || request.current) return;
     const label = normalizeLabel(value);
 
     const fullName = `${label}.${appConfig.parentName}`;
@@ -132,15 +150,21 @@ export default function HomePage() {
       setStatus({ kind: 'error', message: { id: 'home.status.enter-name' }, field: 'name' });
       return;
     }
-    if (!isConnected || !address) {
+    if (!isConnected || !address || !scope) {
       setStatus({ kind: 'error', message: { id: 'home.status.connect-wallet' } });
       return;
     }
-    if (!publicClient) {
+    if (walletChainId !== scope.chainId) {
+      setStatus({ kind: 'error', message: { id: 'home.status.wrong-network' } });
+      return;
+    }
+    if (!publicClient || publicClient.chain.id !== scope.chainId) {
       setStatus({ kind: 'error', message: { id: 'home.status.rpc-not-ready' } });
       return;
     }
 
+    const current = Symbol();
+    request.current = current;
     try {
       // 1) Check availability on NameNFT: isAvailable(label, parentId)
       setStatus({ kind: 'working', message: { id: 'home.status.checking', values: { name: fullName } } });
@@ -151,6 +175,7 @@ export default function HomePage() {
         args: [label, parentId]
       })) as boolean;
 
+      if (current !== request.current) return;
       if (!available) {
         setStatus({ kind: 'error', message: { id: 'home.status.not-available', values: { name: fullName } }, field: 'name' });
         return;
@@ -164,6 +189,7 @@ export default function HomePage() {
         args: [parentId]
       })) as RegistrarConfig;
 
+      if (current !== request.current) return;
       const [, enabled, feeToken, price] = registrarConfig;
       if (!enabled) {
         setStatus({ kind: 'error', message: { id: 'home.status.registration-disabled' } });
@@ -173,34 +199,33 @@ export default function HomePage() {
 
       // 3) Register the subdomain: register(parentId, label)
       setStatus({ kind: 'working', message: { id: 'home.status.submitting', values: { name: fullName } } });
-      const txHash = await writeContractAsync({
-        address: appConfig.subdomainRegistrarAddress,
-        abi: SUBDOMAIN_REGISTRAR_ABI,
-        functionName: 'register',
-        args: [parentId, label],
-        value: feeValue
-      });
-
-      setStatus({ kind: 'working', message: { id: 'home.status.waiting' } });
-      const receipt = await publicClient.waitForTransactionReceipt({ hash: txHash });
-
-      if (receipt.status === 'success') {
-        setStatus({
-          kind: 'success',
-          message: { id: 'home.status.minted', values: { name: fullName } },
-          txHash
-        });
-        setValue('');
-      } else {
-        setStatus({ kind: 'error', message: { id: 'home.status.reverted' } });
-      }
+      const receipt = await receipts.submit(
+        { ...scope, label: 'register', summary: fullName },
+        () =>
+          writeContractAsync({
+            account: address,
+            chainId: scope.chainId,
+            address: appConfig.subdomainRegistrarAddress,
+            abi: SUBDOMAIN_REGISTRAR_ABI,
+            functionName: 'register',
+            args: [parentId, label],
+            value: feeValue
+          }),
+        observation.wait
+      );
+      if (current !== request.current) return;
+      setStatus({ kind: 'idle' });
+      if (receipt.status === 'confirmed') setValue((draft) => (draft === value ? '' : draft));
     } catch (err) {
+      if (current !== request.current) return;
       const message: StatusMessage =
         err instanceof Error
           ? // viem errors expose a concise `shortMessage`
             { text: (err as { shortMessage?: string }).shortMessage ?? err.message }
           : { id: 'home.status.unknown-error' };
       setStatus({ kind: 'error', message });
+    } finally {
+      if (current === request.current) request.current = null;
     }
   };
 
@@ -213,7 +238,8 @@ export default function HomePage() {
 
   // The rendered status is the single description shared by the input and the submit
   // button, so both expose the current mint state (working / error / success).
-  const statusDescribedBy = status.kind === 'idle' ? undefined : MINT_STATUS_ID;
+  const statusDescribedBy =
+    [status.kind !== 'idle' && !pending ? MINT_STATUS_ID : null, transaction ? RECEIPT_ID : null].filter(Boolean).join(' ') || undefined;
 
   const formatStatus = (message: StatusMessage) =>
     'text' in message ? message.text : intl.formatMessage({ id: message.id }, message.values);
@@ -246,7 +272,7 @@ export default function HomePage() {
           value={value}
           onChange={(e) => setValue(e.target.value)}
           placeholder={intl.formatMessage({ id: 'home.input.placeholder' })}
-          disabled={working}
+          disabled={working && !pending}
           sx={{
             '& .MuiOutlinedInput-root': { minHeight: 48, boxShadow: 'inset 0 0 0 1px var(--dim)' },
             '& .MuiOutlinedInput-input::placeholder': { color: 'var(--muted)', opacity: 1 }
@@ -273,14 +299,14 @@ export default function HomePage() {
           fullWidth
           type="submit"
           variant="contained"
-          disabled={working}
+          disabled={working || pending}
           aria-describedby={statusDescribedBy}
-          startIcon={working ? <CircularProgress size={18} color="inherit" aria-hidden="true" /> : undefined}
+          startIcon={working && !pending ? <CircularProgress size={18} color="inherit" aria-hidden="true" /> : undefined}
         >
-          <FormattedMessage id={working ? 'home.submit.working' : 'home.submit'} />
+          <FormattedMessage id={pending ? 'home.status.waiting' : working ? 'home.submit.working' : 'home.submit'} />
         </Button>
 
-        {status.kind === 'working' && (
+        {status.kind === 'working' && !pending && (
           <Alert id={MINT_STATUS_ID} role="status" severity="info" sx={{ width: '100%' }}>
             {formatStatus(status.message)}
           </Alert>
@@ -290,19 +316,7 @@ export default function HomePage() {
             {formatStatus(status.message)}
           </Alert>
         )}
-        {status.kind === 'success' && (
-          <Alert id={MINT_STATUS_ID} role="status" severity="success" sx={{ width: '100%' }}>
-            {formatStatus(status.message)}{' '}
-            <a
-              href={`https://etherscan.io/tx/${status.txHash}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label={intl.formatMessage({ id: 'home.tx.view.label' }, { hash: shortenHash(status.txHash) })}
-            >
-              <FormattedMessage id="home.tx.view" />
-            </a>
-          </Alert>
-        )}
+        {transaction && <ReceiptNotice id={RECEIPT_ID} transaction={transaction} explorer={explorer} onCheck={() => void check()} />}
       </Stack>
 
       {/* About / FAQ — explains what .gwei names are and why this exists. */}
