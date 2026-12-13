@@ -1,7 +1,7 @@
 import { ReactNode } from 'react';
 import { RainbowKitProvider, type Locale } from '@rainbow-me/rainbowkit';
+import { piRainbowTheme } from '@cp0x/pi-ui/rainbowkit';
 import useConfig from 'hooks/useConfig';
-import { getRainbowKitTheme } from 'themes/rainbowkit-theme';
 
 interface RainbowKitThemeProviderProps {
   children: ReactNode;
@@ -15,12 +15,10 @@ const RAINBOWKIT_LOCALES: Record<string, Locale> = {
 };
 
 const RainbowKitThemeProvider = ({ children }: RainbowKitThemeProviderProps) => {
-  const { mode, i18n } = useConfig();
-
-  const customTheme = getRainbowKitTheme(mode);
+  const { i18n } = useConfig();
 
   return (
-    <RainbowKitProvider theme={customTheme} modalSize="compact" locale={RAINBOWKIT_LOCALES[i18n] ?? 'en-US'}>
+    <RainbowKitProvider theme={piRainbowTheme} modalSize="compact" locale={RAINBOWKIT_LOCALES[i18n] ?? 'en-US'}>
       {children}
     </RainbowKitProvider>
   );

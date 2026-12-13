@@ -111,23 +111,15 @@ export default function Snackbar() {
             action={
               <>
                 {actionButton !== false && (
-                  <Button
-                    size="small"
-                    onClick={handleClose}
-                    sx={{
-                      color: alert.color === 'success' || alert.color === 'warning' ? 'common.black' : 'common.white'
-                    }}
-                  >
+                  <Button size="small" onClick={handleClose} sx={{ color: 'inherit' }}>
                     <FormattedMessage id="common.undo" />
                   </Button>
                 )}
                 {close !== false && (
                   <IconButton
-                    sx={{
-                      color: alert.color === 'success' || alert.color === 'warning' ? 'common.black' : 'common.white'
-                    }}
                     size="small"
                     aria-label={intl.formatMessage({ id: 'common.close-notification' })}
+                    color="inherit"
                     onClick={handleClose}
                   >
                     <CloseIcon fontSize="small" />

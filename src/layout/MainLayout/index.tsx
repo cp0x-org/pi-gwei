@@ -1,67 +1,106 @@
-import { Outlet } from 'react-router-dom';
+import { useLayoutEffect, useRef, type MouseEvent } from 'react';
+import { Outlet, useHref, useLocation, useNavigate } from 'react-router-dom';
+import { useIntl } from 'react-intl';
+import { AppShell } from '@cp0x/pi-ui';
+import Container from '@mui/material/Container';
 
-// material-ui
-import AppBar from '@mui/material/AppBar';
-import Box from '@mui/material/Box';
-import Toolbar from '@mui/material/Toolbar';
-
-// project imports
-import Header from './Header';
-import Footer from './Footer';
-
-// ==============================|| MAIN LAYOUT ||============================== //
+import ConnectButtonCustom from 'components/ConnectButtonCustom';
+import LanguageSwitcher from 'components/LanguageSwitcher';
+import { donate, footerLinks, socials } from './Footer';
+import { menuItems } from './Header/MenuItems';
+import './MainLayout.css';
 
 export default function MainLayout() {
+  const intl = useIntl();
+  const shellRef = useRef<HTMLDivElement>(null);
+  const navigate = useNavigate();
+  const homeHref = useHref('/');
+  const location = useLocation();
+
+  const nav = menuItems.map(({ titleId, href, opensInNewTab }) => ({
+    label: intl.formatMessage({ id: titleId }),
+    href: href === '/' ? homeHref : href,
+    active: href === '/' && location.pathname === '/',
+    newTab: opensInNewTab === true
+  }));
+  const localizedFooterLinks = footerLinks.map(({ href, label, labelId }) => ({
+    href,
+    label: labelId === undefined ? label : intl.formatMessage({ id: labelId, defaultMessage: label }),
+    newTab: /^https?:/.test(href)
+  }));
+  const socialLinks = socials.map(({ labelId, label, ...social }) => ({
+    ...social,
+    label: intl.formatMessage({ id: labelId, defaultMessage: label })
+  }));
+
+  const handleShellClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (!(event.target instanceof Element)) return;
+    const link = event.target.closest<HTMLAnchorElement>('a[href]');
+    const header = link?.closest('header');
+    if (!link || header?.parentElement?.parentElement !== event.currentTarget) return;
+
+    if (
+      link.getAttribute('href') !== homeHref ||
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+
+    event.preventDefault();
+    // Home is the one page: on it, replace the entry as a router link does, so Back leaves the site in one step.
+    navigate('/', { replace: location.pathname === '/' });
+  };
+
+  useLayoutEffect(() => {
+    const header = shellRef.current?.querySelector<HTMLElement>(':scope > div > header');
+    if (!header) return;
+
+    const rootStyle = document.documentElement.style;
+    const updateHeaderHeight = () => rootStyle.setProperty('--app-header-h', `${header.offsetHeight}px`);
+    updateHeaderHeight();
+
+    const resizeObserver = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(updateHeaderHeight);
+    resizeObserver?.observe(header, { box: 'border-box' });
+
+    return () => {
+      resizeObserver?.disconnect();
+      rootStyle.removeProperty('--app-header-h');
+    };
+  }, []);
+
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', minHeight: '100vh', bgcolor: 'background.default' }}>
-      {/* header */}
-      <AppBar enableColorOnDark position="fixed" color="inherit" elevation={0} sx={{ bgcolor: 'background.default' }}>
-        <Toolbar sx={{ p: 2 }}>
-          <Header />
-        </Toolbar>
-      </AppBar>
-
-      {/* body panel — sides keep page color, panel is rgb(22, 22, 31) */}
-      <Box
-        sx={{
-          flexGrow: 1,
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          mt: '88px'
+    <div ref={shellRef} className="gwei-shell" onClick={handleShellClick}>
+      <AppShell
+        product="Gwei Names"
+        homeHref={homeHref}
+        nav={nav}
+        labels={{
+          menu: intl.formatMessage({ id: 'site.openMenu', defaultMessage: 'Open site menu' }),
+          closeMenu: intl.formatMessage({ id: 'site.closeMenu', defaultMessage: 'Close site menu' }),
+          nav: intl.formatMessage({ id: 'site.linksLabel', defaultMessage: 'cp0x site links' }),
+          copied: intl.formatMessage({ id: 'common.copied', defaultMessage: 'Copied' }),
+          copyFailed: intl.formatMessage({ id: 'common.addressCopyFailed', defaultMessage: 'Failed to copy address' }),
+          copyAddress: (label) => intl.formatMessage({ id: 'common.copyLabelAddress', defaultMessage: 'Copy {label} address' }, { label })
         }}
+        actions={
+          <>
+            <LanguageSwitcher />
+            <ConnectButtonCustom chainStatus="icon" />
+          </>
+        }
+        donate={donate}
+        socials={socialLinks}
+        footerLinks={localizedFooterLinks}
       >
-        <Box
-          sx={{
-            width: '100%',
-            maxWidth: 1280,
-            flexGrow: 1,
-            display: 'flex',
-            flexDirection: 'column',
-            bgcolor: 'rgb(22, 22, 31)'
-          }}
-        >
-          {/* main content */}
-          <Box
-            component="main"
-            sx={{
-              flexGrow: 1,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'flex-start',
-              px: 2,
-              pt: { xs: 3, md: 5 },
-              pb: { xs: 4, md: 6 }
-            }}
-          >
-            <Outlet />
-          </Box>
-
-          {/* footer */}
-          <Footer />
-        </Box>
-      </Box>
-    </Box>
+        <Container data-ui="page" id="main-content" maxWidth="lg" sx={{ pt: 2, pb: 4 }}>
+          <Outlet />
+        </Container>
+      </AppShell>
+    </div>
   );
 }

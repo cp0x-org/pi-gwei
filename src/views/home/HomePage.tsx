@@ -236,7 +236,7 @@ export default function HomePage() {
             component="img"
             src={subdomainsImage}
             alt={intl.formatMessage({ id: 'home.image.alt' }, { parent: appConfig.parentName })}
-            sx={{ width: '100%', height: 'auto', display: 'block' }}
+            sx={{ width: '100%', height: 'auto', display: 'block', borderRadius: 'var(--r-card)' }}
           />
         </Box>
 
@@ -247,6 +247,10 @@ export default function HomePage() {
           onChange={(e) => setValue(e.target.value)}
           placeholder={intl.formatMessage({ id: 'home.input.placeholder' })}
           disabled={working}
+          sx={{
+            '& .MuiOutlinedInput-root': { minHeight: 48, boxShadow: 'inset 0 0 0 1px var(--dim)' },
+            '& .MuiOutlinedInput-input::placeholder': { color: 'var(--muted)', opacity: 1 }
+          }}
           slotProps={{
             input: {
               endAdornment: (
@@ -302,7 +306,11 @@ export default function HomePage() {
       </Stack>
 
       {/* About / FAQ — explains what .gwei names are and why this exists. */}
-      <Box component="section" aria-labelledby={ABOUT_HEADING_ID} sx={{ width: '100%', maxWidth: 720 }}>
+      <Box
+        component="section"
+        aria-labelledby={ABOUT_HEADING_ID}
+        sx={{ width: '100%', maxWidth: 720, '& a': { textDecoration: 'underline', textUnderlineOffset: '0.15em' } }}
+      >
         <Box component="h2" id={ABOUT_HEADING_ID} className="visually-hidden">
           <FormattedMessage id="home.about.heading" />
         </Box>
@@ -324,12 +332,17 @@ export default function HomePage() {
             key={item.key}
             disableGutters
             defaultExpanded={index === 0}
-            sx={{ bgcolor: 'transparent', '&:before': { display: 'none' } }}
+            sx={{
+              borderRadius: 'var(--r-card)',
+              '&:first-of-type, &:last-of-type': { borderRadius: 'var(--r-card)' },
+              '&:before': { display: 'none' },
+              '& + .MuiAccordion-root': { mt: 1 }
+            }}
           >
             {/* The ids let MUI wire the panel to its trigger (aria-controls / aria-labelledby),
                 so the answer is exposed as a region named after its question. */}
             <AccordionSummary id={`faq-${index}-header`} aria-controls={`faq-${index}-content`} expandIcon={<ExpandMoreIcon />}>
-              <Typography sx={{ fontWeight: 600 }}>
+              <Typography sx={{ typography: 'subtitle1' }}>
                 <FormattedMessage id={`home.faq.${item.key}.question`} />
               </Typography>
             </AccordionSummary>
