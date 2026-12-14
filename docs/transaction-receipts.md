@@ -91,3 +91,24 @@ Only the connected Safe path accepts a contract wallet without a delegation
 indicator. An expired wallet status lookup exposes a read-only retry. It
 cannot time out a signature request or truncate a sequence of successful
 historical reads.
+
+## Account and receipt identity
+
+Reject an explicitly different transaction chain before retaining the
+sender's nonce. If the first readable evidence is the block containing the
+original, keep the verified call before checking the execution logs.
+Compare hashes as bytes regardless of hexadecimal letter case. The block,
+transaction, receipt and events must agree on any supplied transaction
+positions. Conflicting evidence remains pending.
+
+Before a signature, reject explicit smart-wallet modes that would deploy
+an unsupported contract on first use. The pinned Coinbase SDK exposes
+different signer shapes for WalletLink and its smart wallet. The test uses
+both installed prototypes. An opaque provider with no account-type signal
+and an empty-code address cannot be distinguished from a direct account
+in advance. It still needs verified execution evidence after submission.
+
+A valid direct lookup returning after the read deadline can only fill
+missing evidence for the same unresolved hash. It cannot change the
+operation status, replace a proof, reopen a completed call or sign.
+When a fresh retry and a late read overlap, the retry keeps this evidence.

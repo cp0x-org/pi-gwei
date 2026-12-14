@@ -1,4 +1,5 @@
 import type { Address, Hash } from 'viem';
+import { sameHash } from './walletIdentity';
 
 export type Scope = { owner: Address; chainId: number; operation: string };
 import type { SafeIntent } from './safeEvidence';
@@ -125,7 +126,10 @@ export class ReceiptBook {
 
   private save(row: Tracked) {
     const key = operationKey(row);
-    this.rows = [row, ...this.rows.filter((r) => operationKey(r) !== key || r.originalHash !== row.originalHash)];
+    // Another observation may have supplied proof since this read began.
+    const latest = this.latest(key);
+    if (latest?.proof && sameHash(latest.originalHash, row.originalHash) && !row.proof) row = { ...row, proof: latest.proof };
+    this.rows = [row, ...this.rows.filter((r) => operationKey(r) !== key || !sameHash(r.originalHash, row.originalHash))];
     try {
       if (!this.storage) throw new Error('Session storage unavailable');
       const records = this.rows.map(durable);
@@ -180,9 +184,9 @@ export class ReceiptBook {
           onReplaced: ({ reason, transactionReceipt, transaction, replacedTransaction }) => {
             if (
               candidate ||
-              replacedTransaction?.hash !== row.hash ||
+              !sameHash(replacedTransaction?.hash, row.hash) ||
               !validHash(transaction?.hash) ||
-              transaction.hash !== transactionReceipt?.transactionHash ||
+              !sameHash(transaction.hash, transactionReceipt?.transactionHash) ||
               !['repriced', 'replaced', 'cancelled'].includes(reason)
             ) {
               ambiguous = true;
@@ -201,16 +205,29 @@ export class ReceiptBook {
           chainId: row.chainId,
           proof: row.proof,
           remember: (proof) => {
-            row = this.save({ ...row, proof });
+            const current = this.latest(operationKey(row));
+            if (!current || !unresolved(current) || !sameHash(current.originalHash, row.originalHash) || current.safe) return;
+            const prior = current.proof;
+            if (prior) {
+              if (prior.nonce !== proof.nonce || !sameHash(prior.fingerprint, proof.fingerprint)) throw Error('Conflicting nonce evidence');
+              if (prior.height !== '0' || proof.height === '0') return;
+            }
+            row = this.save({ ...current, proof });
           }
         }
       );
       if (receipt.status === 'invalidated') {
-        const proven = row.delegated && !row.safe && row.proof && !ambiguous && !candidate && receipt.originalHash === row.originalHash;
+        const proven =
+          (row.delegated || row.direct) &&
+          !row.safe &&
+          row.proof &&
+          !ambiguous &&
+          !candidate &&
+          sameHash(receipt.originalHash, row.originalHash);
         return this.save({ ...row, status: proven ? 'invalidated' : 'unknown' });
       }
       if (receipt.status === 'queued' || receipt.status === 'cancelled') {
-        if (!row.safe || ambiguous || candidate || receipt.safeHash !== row.originalHash || receipt.transactionHash !== undefined) {
+        if (!row.safe || ambiguous || candidate || !sameHash(receipt.safeHash, row.originalHash) || receipt.transactionHash !== undefined) {
           return this.save({ ...row, status: 'unknown' });
         }
         return this.save(receipt.status === 'queued' ? { ...row, status: 'unknown', safeQueued: true } : { ...row, status: 'cancelled' });
@@ -219,9 +236,9 @@ export class ReceiptBook {
         if (
           ambiguous ||
           candidate ||
-          receipt.safeHash !== row.originalHash ||
+          !sameHash(receipt.safeHash, row.originalHash) ||
           !validHash(receipt.transactionHash) ||
-          receipt.transactionHash === row.originalHash ||
+          sameHash(receipt.transactionHash, row.originalHash) ||
           !['success', 'reverted'].includes(receipt.status)
         ) {
           return this.save({ ...row, status: 'unknown' });
@@ -230,7 +247,7 @@ export class ReceiptBook {
       }
       if (
         ambiguous ||
-        receipt.transactionHash !== (candidate?.hash ?? row.hash) ||
+        !sameHash(receipt.transactionHash, candidate?.hash ?? row.hash) ||
         (candidate && candidate.status !== receipt.status) ||
         (receipt.status !== 'success' && receipt.status !== 'reverted')
       ) {

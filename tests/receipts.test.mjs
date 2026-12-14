@@ -4,11 +4,18 @@ import { test } from 'node:test';
 import { createRequire } from 'node:module';
 import ts from 'typescript';
 
-const source = readFileSync(new URL('../src/utils/receipts.ts', import.meta.url), 'utf8');
-const { outputText } = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }
-});
-const { ReceiptBook, operationKey, unresolved } = await import('data:text/javascript,' + encodeURIComponent(outputText));
+const require = createRequire(import.meta.url);
+function load(file, deps = {}) {
+  const code = readFileSync(new URL('../src/' + file + '.ts', import.meta.url), 'utf8');
+  const { outputText } = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
+  const out = {};
+  new Function('exports', 'require', outputText)(
+    out,
+    (name) => deps[name] ?? (name === './walletIdentity' ? load('utils/walletIdentity') : require(name))
+  );
+  return out;
+}
+const { ReceiptBook, operationKey, unresolved } = load('utils/receipts');
 const owner = '0x' + 'a'.repeat(40);
 const first = '0x' + '1'.repeat(64);
 const second = '0x' + '2'.repeat(64);
@@ -192,16 +199,6 @@ test('recover a mined replacement from verified sender and nonce after losing th
 
 // Run the actual hook's Wait adapter through viem's receipt observer. No provider or wallet.
 function hookWait(client) {
-  const require = createRequire(import.meta.url);
-  const load = (file, deps) => {
-    const code = readFileSync(new URL('../src/' + file + '.ts', import.meta.url), 'utf8');
-    const { outputText } = ts.transpileModule(code, {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
-    });
-    const exports = {};
-    new Function('exports', 'require', outputText)(exports, (name) => deps[name] ?? require(name));
-    return exports;
-  };
   const lookup = load('utils/transactionLookup', {});
   return load('hooks/useReceipt', {
     wagmi: { usePublicClient: () => client, useAccount: () => ({ address: owner, chainId: 1 }) },
@@ -346,11 +343,7 @@ test('the original nonce survives a reload before the height read completes', { 
 });
 
 function readLookup() {
-  const code = readFileSync(new URL('../src/utils/transactionLookup.ts', import.meta.url), 'utf8');
-  const { outputText } = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
-  const exports = {};
-  new Function('exports', 'require', outputText)(exports, createRequire(import.meta.url));
-  return exports.recoverByNonce;
+  return load('utils/transactionLookup').recoverByNonce;
 }
 
 test('an unrelated or inconclusive receipt does not certify success', async () => {

@@ -1,9 +1,11 @@
+import { sameHash, checkChain, checkPosition, verifyLogIdentity } from './walletIdentity';
 import { keccak256, stringToHex, type Address, type Client, type Hash, type TransactionReceipt } from 'viem';
 import { waitForTransactionReceipt } from 'viem/actions';
 import type { Lookup, Proof, Wait } from './receipts';
 
 type Transaction = {
   hash: Hash;
+  chainId?: number;
   from: Address;
   to: Address | null;
   nonce: number;
@@ -46,14 +48,24 @@ function sameSender(tx: { from: Address }, owner: Address) {
 }
 
 function verifyOriginal(tx: Transaction, hash: Hash, binding: Lookup) {
-  if (!sameSender(tx, binding.owner) || tx.hash !== hash || !Number.isSafeInteger(tx.nonce) || tx.nonce < 0) {
+  checkChain(binding.chainId, tx);
+  if (!sameSender(tx, binding.owner) || !sameHash(tx.hash, hash) || !Number.isSafeInteger(tx.nonce) || tx.nonce < 0) {
     throw Error('Transaction does not match its sender and hash');
   }
   const digest = fingerprint(tx);
-  if (binding.proof && (binding.proof.nonce !== tx.nonce || binding.proof.fingerprint !== digest)) {
+  if (binding.proof && (binding.proof.nonce !== tx.nonce || !sameHash(binding.proof.fingerprint, digest))) {
     throw Error('Transaction conflicts with the saved operation');
   }
   return { nonce: tx.nonce, fingerprint: digest };
+}
+
+// A timed-out discovery can still return the original direct call.
+// Validate it without another RPC. Never store a sponsor's nonce.
+export function retainLateOriginal(tx: Transaction, hash: Hash, binding: Lookup) {
+  const proof = verifyOriginal(tx, hash, binding);
+  const height = tx.blockNumber ?? 0n;
+  if (typeof height !== 'bigint' || height < 0n) throw Error('Invalid original height');
+  binding.remember({ ...proof, height: height.toString() });
 }
 
 async function rememberOriginal(client: Reader, tx: Transaction, hash: Hash, binding: Lookup) {
@@ -82,50 +94,34 @@ function assertBlock(block: { number: bigint; hash: Hash }, tx: Transaction) {
     block.number < 0n ||
     !validBlockHash(block.hash) ||
     tx.blockNumber !== block.number ||
-    tx.blockHash !== block.hash
+    !sameHash(tx.blockHash, block.hash)
   )
     throw Error('Conflicting mined block');
 }
 
 // Always read the containing block, including for a receipt returned before
 // the watcher has loaded the original transaction.
-export async function included(client: Reader, receipt: Receipt) {
+function located(block: { transactions: Transaction[] }, tx: Transaction) {
+  const transactionIndex = block.transactions.indexOf(tx);
+  checkPosition(tx, { transactionIndex });
+  return { ...tx, transactionIndex };
+}
+
+export async function included(client: Reader, receipt: Receipt, chainId: number) {
   if (typeof receipt.blockNumber !== 'bigint' || receipt.blockNumber < 0n || !validBlockHash(receipt.blockHash))
     throw Error('Missing mined block');
   const block = await client.getBlock({ blockNumber: receipt.blockNumber, includeTransactions: true });
-  const rows = block.transactions.filter((tx) => tx.hash === receipt.transactionHash);
-  if (block.number !== receipt.blockNumber || block.hash !== receipt.blockHash || rows.length !== 1)
+  const rows = block.transactions.filter((tx) => sameHash(tx.hash, receipt.transactionHash));
+  if (block.number !== receipt.blockNumber || !sameHash(block.hash, receipt.blockHash) || rows.length !== 1)
     throw Error('Transaction not in the receipt block');
   assertBlock(block, rows[0]);
-  return rows[0];
-}
-
-export function orderedEvents(logs: TransactionReceipt['logs'], complete = false) {
-  let previous = -1;
-  for (const row of logs) {
-    if (!Number.isSafeInteger(row.logIndex) || row.logIndex <= previous || (complete && previous >= 0 && row.logIndex !== previous + 1))
-      throw Error('Conflicting log order.');
-    previous = row.logIndex;
-  }
-}
-
-export function verifyLogIdentity(receipt: Receipt) {
-  if (!Array.isArray(receipt.logs)) throw Error('Missing receipt logs.');
-  orderedEvents(receipt.logs, true);
-  for (const row of receipt.logs) {
-    if (
-      row.removed ||
-      row.transactionHash?.toLowerCase() !== receipt.transactionHash.toLowerCase() ||
-      row.blockNumber !== receipt.blockNumber ||
-      row.blockHash?.toLowerCase() !== receipt.blockHash.toLowerCase()
-    )
-      throw Error('Conflicting event identity.');
-  }
+  checkChain(chainId, rows[0], receipt);
+  return located(block, rows[0]);
 }
 
 export function sameTransaction(a: Transaction, b: Transaction) {
   return (
-    a.hash === b.hash &&
+    sameHash(a.hash, b.hash) &&
     sameSender(a, b.from) &&
     Number.isSafeInteger(a.nonce) &&
     a.nonce >= 0 &&
@@ -140,16 +136,16 @@ function verifyMined(tx: Transaction, receipt: Receipt, options: Options, owner:
     !sameSender(receipt, owner) ||
     !sameSender(tx, owner) ||
     tx.nonce !== proof.nonce ||
-    tx.hash !== receipt.transactionHash ||
+    !sameHash(tx.hash, receipt.transactionHash) ||
     tx.blockNumber == null ||
     tx.blockNumber !== receipt.blockNumber ||
     !validBlockHash(tx.blockHash) ||
-    tx.blockHash !== receipt.blockHash
+    !sameHash(tx.blockHash, receipt.blockHash)
   )
     throw Error('Conflicting replacement receipt');
-  verifyLogIdentity(receipt);
+  verifyLogIdentity(receipt, tx);
   const sameIntent = fingerprint(tx) === proof.fingerprint;
-  if (tx.hash === options.hash) {
+  if (sameHash(tx.hash, options.hash)) {
     if (!sameIntent) throw Error('Conflicting transaction input');
     return receipt;
   }
@@ -191,7 +187,13 @@ export async function nonceBlock(tip: bigint, consumed: (height: bigint) => Prom
 // without a transaction from that sender. This proves invalidation only.
 async function consumedByOther(client: Reader, block: Awaited<ReturnType<Reader['getBlock']>>, binding: Lookup, original: Hash) {
   const { proof, owner } = binding;
-  if (!binding.delegated || !proof || !validBlockHash(block.parentHash) || block.hash === block.parentHash || block.number <= 0n)
+  if (
+    !(binding.delegated || binding.direct) ||
+    !proof ||
+    !validBlockHash(block.parentHash) ||
+    sameHash(block.hash, block.parentHash) ||
+    block.number <= 0n
+  )
     return false;
   const [before, after, count] = await Promise.all([
     client.getTransactionCount({ address: owner, blockHash: block.parentHash, requireCanonical: true }),
@@ -210,6 +212,7 @@ async function consumedByOther(client: Reader, block: Awaited<ReturnType<Reader[
     return false;
   const seen = new Set<string>();
   for (const [index, tx] of block.transactions.entries()) {
+    checkChain(binding.chainId, tx);
     assertBlock(block, tx);
     if (
       !validBlockHash(tx.hash) ||
@@ -262,7 +265,7 @@ export async function recoverByNonce(client: Reader, options: Options, binding: 
       return { status: 'invalidated' as const, originalHash: options.hash };
     }
     if (candidates.length !== 1) throw Error('No unique transaction for this nonce');
-    tx = candidates[0];
+    tx = located(block, candidates[0]);
     assertBlock(block, tx);
     receipt = await client.getTransactionReceipt({ hash: tx.hash });
   } catch {
@@ -270,6 +273,7 @@ export async function recoverByNonce(client: Reader, options: Options, binding: 
     return;
   }
   await verifyNetwork(client, binding);
+  checkChain(binding.chainId, tx, receipt);
   return verifyMined(tx, receipt, options, owner, proof);
 }
 
@@ -290,7 +294,7 @@ export async function waitForBoundReceipt(client: Client & Reader, options: Opti
   let observed: Transaction | undefined;
   const observe = (tx: Transaction) => {
     if (tx.blockNumber == null && tx.blockHash == null) return;
-    if (typeof tx.blockNumber !== 'bigint' || !validBlockHash(tx.blockHash) || (observed && observed.blockHash !== tx.blockHash)) {
+    if (typeof tx.blockNumber !== 'bigint' || !validBlockHash(tx.blockHash) || (observed && !sameHash(observed.blockHash, tx.blockHash))) {
       throw Error('Contradictory transaction block');
     }
     observed = tx;
@@ -315,9 +319,15 @@ export async function waitForBoundReceipt(client: Client & Reader, options: Opti
     ...client,
     uid: client.uid + ':receipts:' + binding.owner.toLowerCase(),
     getTransaction: async ({ hash }: { hash: Hash }) => {
+      if (!active) throw Error('Observation ended');
       const tx = await client.getTransaction({ hash });
+      if (!active) {
+        retainLateOriginal(tx, options.hash, binding);
+        throw Error('Observation ended');
+      }
       try {
-        if (tx.hash !== options.hash || (sponsor && !sameTransaction(tx, sponsor))) throw Error('Conflicting transaction identity');
+        checkChain(binding.chainId, tx);
+        if (!sameHash(tx.hash, options.hash) || (sponsor && !sameTransaction(tx, sponsor))) throw Error('Conflicting transaction identity');
         observe(tx);
         if (account && !proof && !sameSender(tx, binding.owner)) {
           if (!/^0x[0-9a-f]{40}$/i.test(tx.from)) throw Error('Missing sender');
@@ -335,6 +345,13 @@ export async function waitForBoundReceipt(client: Client & Reader, options: Opti
     const receipt = await waitForTransactionReceipt(reader, {
       hash: options.hash,
       onReplaced: (event) => {
+        try {
+          checkChain(binding.chainId, event.replacedTransaction, event.transaction, event.transactionReceipt);
+          checkPosition(event.transaction, event.transactionReceipt);
+        } catch {
+          conflict = true;
+          return;
+        }
         if (sponsor) {
           // A missed receipt can cause viem to find the original again
           // while looking for replacements. Only that exact call qualifies.
@@ -342,7 +359,7 @@ export async function waitForBoundReceipt(client: Client & Reader, options: Opti
             if (
               !sameTransaction(sponsor, event.replacedTransaction) ||
               !sameTransaction(sponsor, event.transaction) ||
-              event.transactionReceipt.transactionHash !== options.hash
+              !sameHash(event.transactionReceipt.transactionHash, options.hash)
             )
               conflict = true;
             assertBlock({ number: event.transactionReceipt.blockNumber, hash: event.transactionReceipt.blockHash }, event.transaction);
@@ -352,7 +369,7 @@ export async function waitForBoundReceipt(client: Client & Reader, options: Opti
           }
           return;
         }
-        if (event.replacedTransaction.hash !== options.hash || !sameSender(event.replacedTransaction, binding.owner)) {
+        if (!sameHash(event.replacedTransaction.hash, options.hash) || !sameSender(event.replacedTransaction, binding.owner)) {
           conflict = true;
           return;
         }
@@ -361,14 +378,20 @@ export async function waitForBoundReceipt(client: Client & Reader, options: Opti
     });
     if (conflict || (sponsor && !sameSender(receipt, sponsor.from))) throw Error('Conflicting receipt sender');
     if (!sameSender(receipt, binding.owner)) {
-      if (!account || proof || replacement || receipt.transactionHash !== options.hash)
+      if (!account || proof || replacement || !sameHash(receipt.transactionHash, options.hash))
         throw Error('Receipt does not match submitting account');
       if (observed) assertBlock({ number: receipt.blockNumber, hash: receipt.blockHash }, observed);
       return account.sponsored(receipt, sponsor);
     }
-    const canonical = await included(client, receipt);
-    await verifyNetwork(client, binding);
-    if (receipt.transactionHash === options.hash) {
+    const canonical = await included(client, receipt, binding.chainId);
+    if (sameHash(receipt.transactionHash, options.hash)) {
+      // Anchor the sender and call as soon as the canonical original
+      // is known. Receipt logs can be stale independently of this proof.
+      const original = verifyOriginal(canonical, options.hash, { ...binding, proof });
+      const evidence = { ...original, height: String(receipt.blockNumber) };
+      remember(evidence);
+      await verifyNetwork(client, binding);
+      checkPosition(observed, replacement, canonical, receipt);
       if (replacement) {
         verifyOriginal(replacement, options.hash, { ...binding, proof });
         assertBlock({ number: receipt.blockNumber, hash: receipt.blockHash }, replacement);
@@ -376,14 +399,15 @@ export async function waitForBoundReceipt(client: Client & Reader, options: Opti
           throw Error('Conflicting original transaction');
       }
       if (observed) assertBlock({ number: receipt.blockNumber, hash: receipt.blockHash }, observed);
-      const original = verifyOriginal(canonical, options.hash, { ...binding, proof });
-      return verifyMined(canonical, receipt, options, binding.owner, { ...original, height: String(receipt.blockNumber) });
+      return verifyMined(canonical, receipt, options, binding.owner, evidence);
     }
+    await verifyNetwork(client, binding);
+    checkPosition(replacement, canonical, receipt);
     if (
       !proof ||
       !replacement ||
       observed ||
-      replacement.hash !== canonical.hash ||
+      !sameHash(replacement.hash, canonical.hash) ||
       replacement.nonce !== canonical.nonce ||
       !sameSender(replacement, binding.owner) ||
       fingerprint(replacement) !== fingerprint(canonical)

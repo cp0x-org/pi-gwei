@@ -22,7 +22,10 @@ function load(file, stubs = {}) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
   });
   const exports = {};
-  new Function('exports', 'require', outputText)(exports, (k) => stubs[k] ?? require(k));
+  new Function('exports', 'require', outputText)(
+    exports,
+    (k) => stubs[k] ?? (k === './walletIdentity' ? load('utils/walletIdentity') : require(k))
+  );
   return exports;
 }
 const { ReceiptBook, operationKey, unresolved } = load('utils/receipts');
@@ -557,52 +560,53 @@ test('sponsored execution survives delayed inclusion and reads no additional sig
   assert.equal(sends, 1);
 });
 
-test('a canonical nonce increase by another sender never assigns their hash to the original', async () => {
-  const proof = { nonce: 3, height: '1', fingerprint: safeHash };
-  for (const fault of [
-    'none',
-    'conflicting fork',
-    'missing transaction',
-    'wrong block',
-    'wrong chain',
-    'incomplete',
-    'nonce not consumed'
-  ]) {
-    const s = sample();
-    s.client.getBlockNumber = async () => 9n;
-    s.client.getTransactionCount = async (args) => {
-      if (args.blockHash) {
-        assert.equal(args.requireCanonical, true);
-        if (fault === 'conflicting fork') return 6;
-        return args.blockHash === otherHash ? 3 : fault === 'nonce not consumed' ? 3 : 4;
-      }
-      return args.blockNumber === 9n ? 4 : 3;
-    };
-    s.client.getBlockTransactionCount = async () => (fault === 'incomplete' ? 2 : 1);
-    s.transaction.transactionIndex = 0;
-    if (fault === 'wrong block') s.transaction.blockHash = otherHash;
-    if (fault === 'wrong chain') s.client.getChainId = async () => 8453;
-    if (fault === 'missing transaction')
-      s.client.getBlock = async () => ({ number: 9n, hash: blockHash, parentHash: otherHash, transactions: [] });
-    const key = operationKey(scope);
-    const book = new ReceiptBook();
-    await book.submit(
-      { ...scope, delegated: expected, label: 'action', summary: 'request' },
-      async () => safeHash,
-      async (_, binding) => {
-        binding.remember(proof);
-        throw Error('unavailable');
-      }
-    );
-    const row = await book.check(key, async (opts, binding) => {
-      const recovered = await lookup.recoverByNonce(s.client, opts, binding);
-      if (!recovered) throw Error('unknown');
-      return recovered;
-    });
-    assert.equal(row.hash, safeHash);
-    assert.equal(row.status, fault === 'none' ? 'invalidated' : 'unknown', fault);
-  }
-});
+for (const submissionMode of ['direct', 'delegated'])
+  test('an external nonce increase cannot assign a foreign hash to a ' + submissionMode + ' request', async () => {
+    const proof = { nonce: 3, height: '1', fingerprint: safeHash };
+    for (const fault of [
+      'none',
+      'conflicting fork',
+      'missing transaction',
+      'wrong block',
+      'wrong chain',
+      'incomplete',
+      'nonce not consumed'
+    ]) {
+      const s = sample();
+      s.client.getBlockNumber = async () => 9n;
+      s.client.getTransactionCount = async (args) => {
+        if (args.blockHash) {
+          assert.equal(args.requireCanonical, true);
+          if (fault === 'conflicting fork') return 6;
+          return args.blockHash === otherHash ? 3 : fault === 'nonce not consumed' ? 3 : 4;
+        }
+        return args.blockNumber === 9n ? 4 : 3;
+      };
+      s.client.getBlockTransactionCount = async () => (fault === 'incomplete' ? 2 : 1);
+      s.transaction.transactionIndex = 0;
+      if (fault === 'wrong block') s.transaction.blockHash = otherHash;
+      if (fault === 'wrong chain') s.client.getChainId = async () => 8453;
+      if (fault === 'missing transaction')
+        s.client.getBlock = async () => ({ number: 9n, hash: blockHash, parentHash: otherHash, transactions: [] });
+      const key = operationKey(scope);
+      const book = new ReceiptBook();
+      await book.submit(
+        { ...scope, [submissionMode]: expected, label: 'action', summary: 'request' },
+        async () => safeHash,
+        async (_, binding) => {
+          binding.remember(proof);
+          throw Error('unavailable');
+        }
+      );
+      const row = await book.check(key, async (opts, binding) => {
+        const recovered = await lookup.recoverByNonce(s.client, opts, binding);
+        if (!recovered) throw Error('unknown');
+        return recovered;
+      });
+      assert.equal(row.hash, safeHash);
+      assert.equal(row.status, fault === 'none' ? 'invalidated' : 'unknown', fault);
+    }
+  });
 
 test('the installed client requests canonical hashes for both kinds of nonce', async () => {
   const { createPublicClient, custom } = require('viem');
@@ -807,5 +811,185 @@ test('sponsor rediscovery requires the identical hash, sender and mined block', 
     assert.equal(row.status, fault === 'none' ? 'confirmed' : 'unknown', fault);
     assert.equal(row.hash, execution);
     assert.equal(row.proof, undefined);
+  }
+});
+
+test('a transaction from a switched RPC cannot supply a nonce for this network', async () => {
+  for (const path of ['first', 'late', 'receipt']) {
+    const s = sample();
+    s.client.uid = 'wrong-chain-' + path;
+    s.receipt.from = s.transaction.from = safe;
+    s.transaction.chainId = 8453;
+    let called = 0;
+    s.client.getTransaction = async () => {
+      if (path === 'receipt' || (path === 'late' && called++ === 0)) throw Error('missing');
+      return s.transaction;
+    };
+    let receipts = 0;
+    s.client.getTransactionReceipt = async () => {
+      if (path === 'late' && receipts++ === 0) throw Error('not yet');
+      return s.receipt;
+    };
+    s.client.watchBlockNumber = ({ onBlockNumber }) => {
+      queueMicrotask(() => onBlockNumber(9n));
+      return () => {};
+    };
+    const book = new ReceiptBook();
+    const row = await book.submit({ ...scope, direct: expected, label: path, summary: path }, async () => execution, s.hook().wait);
+    assert.equal(row.proof, undefined, path);
+    assert.equal(row.status, 'unknown', path);
+  }
+});
+
+test('a receipt-first original survives a removed event and can prove a later speed-up', async () => {
+  const s = sample();
+  s.client.uid = 'keep-receipt-proof';
+  s.receipt.from = s.transaction.from = safe;
+  s.client.getTransaction = async () => {
+    throw Error('not present');
+  };
+  s.product.removed = true;
+  let value = '[]';
+  const db = {
+    getItem: () => value,
+    setItem: (_, next) => {
+      value = next;
+    }
+  };
+  const first = await new ReceiptBook(db).submit(
+    { ...scope, direct: expected, label: 'test', summary: 'read' },
+    async () => execution,
+    s.hook().wait
+  );
+  assert.equal(first.status, 'unknown');
+  const book = new ReceiptBook(db);
+  assert.equal(book.latest(operationKey(scope)).proof?.nonce, 1);
+  s.client.getBlockNumber = async () => 10n;
+  s.client.getTransactionCount = async ({ blockNumber }) => (blockNumber < 10n ? 1 : 2);
+  s.client.getBlock = async () => ({
+    number: 10n,
+    hash: safeHash,
+    transactions: [{ ...s.transaction, blockNumber: 10n, blockHash: safeHash, hash: otherHash }]
+  });
+  s.client.getTransactionReceipt = async () => ({
+    ...s.receipt,
+    blockNumber: 10n,
+    blockHash: safeHash,
+    transactionHash: otherHash,
+    logs: []
+  });
+  const recovered = await book.check(operationKey(scope), s.hook().wait);
+  assert.equal(recovered.status, 'confirmed');
+  assert.equal(recovered.hash, otherHash);
+});
+
+for (const actor of ['safe', 'owner', 'sponsor']) {
+  test('transaction indices agree across the ' + actor + ' receipt, block and logs', async () => {
+    for (const fault of ['event', 'receipt', 'transaction', 'chain', 'none']) {
+      const s = sample();
+      s.transaction.transactionIndex = fault === 'transaction' ? 1 : 0;
+      s.receipt.transactionIndex = fault === 'receipt' ? 2 : 0;
+      s.product.transactionIndex = fault === 'event' ? 3 : 0;
+      s.outcome.transactionIndex = 0;
+      s.transaction.chainId = fault === 'chain' ? 137 : 1;
+      s.client.uid = actor + '-' + fault;
+      if (actor === 'owner') s.receipt.from = s.transaction.from = safe;
+      s.client.getTransaction = async () => s.transaction;
+      if (actor !== 'safe') s.receipt.logs = [s.product];
+      const row =
+        actor === 'safe'
+          ? await submitSafe(s)
+          : await new ReceiptBook().submit(
+              { ...scope, delegated: expected, label: 'test', summary: actor },
+              async () => execution,
+              s.hook().wait
+            );
+      assert.equal(row.status, fault === 'none' ? 'confirmed' : 'unknown', fault);
+    }
+  });
+}
+test('hexadecimal case does not change a sponsored transaction identity', async () => {
+  const s = sample();
+  const id = '0x' + 'a'.repeat(64);
+  s.receipt.transactionHash = s.transaction.hash = s.product.transactionHash = id;
+  s.receipt.logs = [s.product];
+  s.client.getTransaction = async () => ({ ...s.transaction, hash: '0x' + 'A'.repeat(64) });
+  s.client.getTransactionReceipt = async () => s.receipt;
+  const row = await new ReceiptBook().submit(
+    { ...scope, delegated: expected, label: 'test', summary: 'case' },
+    async () => id,
+    s.hook().wait
+  );
+  assert.equal(row.status, 'confirmed');
+  assert.equal(row.proof, undefined);
+});
+test('the installed Coinbase SDK distinguishes a counterfactual wallet from its direct signer', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const deps = createRequire(createRequire(require.resolve('wagmi/connectors')).resolve('@wagmi/connectors'));
+  const sdk = pathToFileURL(deps.resolve('@coinbase/wallet-sdk'));
+  const { SCWSigner } = await import(new URL('./sign/scw/SCWSigner.js', sdk));
+  const { WalletLinkSigner } = await import(new URL('./sign/walletlink/WalletLinkSigner.js', sdk));
+  const check = async (signer) => {
+    const provider = { isCoinbaseWallet: true, signer };
+    const connector = { id: 'coinbaseWalletSDK', type: 'coinbaseWallet', getProvider: async () => provider };
+    const client = { getChainId: async () => 1, request: async () => '0x' };
+    return safeEvidence.submissionMode(client, { chainId: 1, owner: safe }, connector);
+  };
+  assert.equal(await check(Object.create(WalletLinkSigner.prototype)), 'direct');
+  await assert.rejects(check(Object.create(SCWSigner.prototype)));
+});
+
+test('late direct evidence survives a timed-out lookup without overwriting a later decision', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const outcome of ['pending', 'settled', 'wrong chain', 'sponsor', 'retry']) {
+    const s = sample();
+    s.client.uid = 'late-' + outcome;
+    const book = new ReceiptBook();
+    const key = operationKey(scope);
+    let finish,
+      started = false;
+    s.client.getTransaction = () => {
+      started = true;
+      return new Promise((done) => {
+        finish = done;
+      });
+    };
+    s.client.getBlock = async () => {
+      throw Error('block unavailable');
+    };
+    s.receipt.from = safe;
+    const task = book.submit({ ...scope, direct: expected, label: 'test', summary: 'direct' }, async () => execution, s.hook().wait);
+    await new Promise((done) => setImmediate(done));
+    assert.equal(started, true);
+    t.mock.timers.tick(16000);
+    assert.equal((await task).status, 'unknown');
+    let release, attempt;
+    if (outcome === 'settled') await book.check(key, async () => ({ transactionHash: execution, status: 'success' }));
+    if (outcome === 'retry') {
+      attempt = book.check(
+        key,
+        () =>
+          new Promise((_, reject) => {
+            release = () => reject(Error('unavailable'));
+          })
+      );
+      await new Promise((done) => setImmediate(done));
+    }
+    finish({
+      ...s.transaction,
+      chainId: outcome === 'wrong chain' ? 8453 : 1,
+      from: outcome === 'sponsor' ? executor : safe,
+      blockNumber: null,
+      blockHash: null,
+      nonce: 7
+    });
+    await new Promise((done) => setImmediate(done));
+    if (release) {
+      release();
+      await attempt;
+    }
+    const current = book.latest(key);
+    assert.equal(current.status, outcome === 'settled' ? 'confirmed' : 'unknown', outcome);
+    assert.equal(current.proof?.nonce, ['pending', 'retry'].includes(outcome) ? 7 : undefined, outcome);
   }
 });
