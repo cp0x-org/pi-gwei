@@ -241,23 +241,6 @@
   }
 }
 
-.notistack-Snackbar {
-  .notistack-MuiContent-warning {
-    background-color: $warningMain;
-    color: $grey900;
-  }
-  .notistack-MuiContent-success {
-    background-color: $successMain;
-    color: $grey900;
-  }
-  .notistack-MuiContent-error {
-    background-color: $errorMain;
-  }
-  .notistack-MuiContent-info {
-    background-color: #0288d1;
-  }
-}
-
 html[dir='ltr'] .custom-data-grid.MuiDataGrid-root {
   .MuiDataGrid-columnHeader,
   .MuiDataGrid-cell {

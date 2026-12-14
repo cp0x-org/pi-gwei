@@ -31,29 +31,23 @@ export default function LanguageSwitcher() {
   };
 
   return (
-    <Select
+    <Select<I18n>
       value={value}
       onChange={handleChange}
-      variant="standard"
-      disableUnderline
       renderValue={(code) => LANGUAGES.find((language) => language.code === code)?.short}
+      variant="outlined"
+      size="small"
       inputProps={{ 'aria-label': intl.formatMessage({ id: 'language.select' }) }}
       sx={{
-        color: 'text.primary',
-        fontWeight: 500,
-        fontSize: '15px',
-        '& .MuiSelect-select': {
-          py: '6px',
-          pl: '12px',
-          pr: '30px !important',
-          borderRadius: '8px',
-          '&:focus': { borderRadius: '8px', backgroundColor: 'transparent' }
-        },
-        '&:hover .MuiSelect-select': {
-          backgroundColor: 'primary.light',
-          color: 'primary.main'
-        },
-        '& .MuiSelect-icon': { color: 'text.secondary' }
+        minWidth: 76,
+        height: 40,
+        bgcolor: 'var(--surface2)',
+        boxShadow: 'var(--sh-button)',
+        borderRadius: 'var(--r-pill)',
+        color: 'var(--ink)',
+        '& .MuiSelect-select': { paddingY: 0.5, paddingLeft: 1.5, fontSize: 'var(--t-body-size)', fontWeight: 500 },
+        '&:hover': { bgcolor: 'var(--menu-hover)' },
+        '&:hover .MuiSelect-icon': { color: 'var(--ink2)' }
       }}
     >
       {LANGUAGES.map((language) => (

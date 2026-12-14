@@ -17,22 +17,10 @@ import { loadAppConfig } from '@/app-config';
 
 // style + assets
 import 'assets/scss/style.scss';
+import '@rainbow-me/rainbowkit/styles.css';
+import '@cp0x/pi-ui/style.css';
+import './index.css';
 
-// google-fonts
-import '@fontsource/roboto/400.css';
-import '@fontsource/roboto/500.css';
-import '@fontsource/roboto/300.css';
-import '@fontsource/roboto/700.css';
-
-import '@fontsource/inter/400.css';
-import '@fontsource/inter/500.css';
-import '@fontsource/inter/600.css';
-import '@fontsource/inter/700.css';
-
-import '@fontsource/poppins/400.css';
-import '@fontsource/poppins/500.css';
-import '@fontsource/poppins/600.css';
-import '@fontsource/poppins/700.css';
 import { createWagmiConfig } from './wagmi-config';
 
 globalThis.Buffer = Buffer;
