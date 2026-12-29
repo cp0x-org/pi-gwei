@@ -2,12 +2,14 @@ import { useLayoutEffect, useRef, type MouseEvent } from 'react';
 import { Outlet, useHref, useLocation, useNavigate } from 'react-router-dom';
 import { useIntl } from 'react-intl';
 import { AppShell } from '@cp0x/pi-ui';
+// The top menu of cp0x.com, the same in every cp0x interface: registers <cp0x-site-menu>.
+import '@cp0x/site-menu';
+import type {} from '@cp0x/site-menu/react';
 import Container from '@mui/material/Container';
 
 import ConnectButtonCustom from 'components/ConnectButtonCustom';
 import LanguageSwitcher from 'components/LanguageSwitcher';
 import { donate, footerLinks, socials } from './Footer';
-import { menuItems } from './Header/MenuItems';
 import './MainLayout.css';
 
 export default function MainLayout() {
@@ -17,12 +19,6 @@ export default function MainLayout() {
   const homeHref = useHref('/');
   const location = useLocation();
 
-  const nav = menuItems.map(({ titleId, href, opensInNewTab }) => ({
-    label: intl.formatMessage({ id: titleId }),
-    href: href === '/' ? homeHref : href,
-    active: href === '/' && location.pathname === '/',
-    newTab: opensInNewTab === true
-  }));
   const localizedFooterLinks = footerLinks.map(({ href, label, labelId }) => ({
     href,
     label: labelId === undefined ? label : intl.formatMessage({ id: labelId, defaultMessage: label }),
@@ -78,7 +74,8 @@ export default function MainLayout() {
       <AppShell
         product="Gwei Names"
         homeHref={homeHref}
-        nav={nav}
+        // The short header: cp0x, Permissionless Interfaces and More leave room for the interface's own controls.
+        menu={<cp0x-site-menu locale={intl.locale} compact />}
         labels={{
           menu: intl.formatMessage({ id: 'site.openMenu', defaultMessage: 'Open site menu' }),
           closeMenu: intl.formatMessage({ id: 'site.closeMenu', defaultMessage: 'Close site menu' }),

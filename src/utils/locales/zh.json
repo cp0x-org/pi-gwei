@@ -203,8 +203,6 @@
   "language.select": "选择语言",
   "nav.main": "主导航",
   "nav.home": "首页",
-  "nav.permissionless-interfaces": "无许可界面",
-  "nav.cp0x-referrals": "cp0x 推荐计划",
   "nav.logo-home": "Gwei Names 首页",
   "header.wallet": "钱包",
   "header.wallet.not-connected": "钱包未连接",

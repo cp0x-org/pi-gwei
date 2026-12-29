@@ -199,8 +199,6 @@
   "language.select": "Select language",
   "nav.main": "Main",
   "nav.home": "Home",
-  "nav.permissionless-interfaces": "Permissionless Interfaces",
-  "nav.cp0x-referrals": "cp0x Referrals",
   "nav.logo-home": "Gwei Names home",
   "header.wallet": "Wallet",
   "header.wallet.not-connected": "Wallet not connected",

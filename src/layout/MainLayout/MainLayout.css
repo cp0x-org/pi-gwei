@@ -9,25 +9,18 @@ html {
   background: var(--bg);
 }
 
-.gwei-shell > div > header nav a {
-  border-radius: var(--r-chip);
-}
-
-.gwei-shell > div > header > nav a {
-  padding: 4px 8px;
-}
-
-.gwei-shell > div > header nav a:hover {
-  color: var(--ink2);
-  background: var(--menu-hover);
-}
-
 @media (max-width: 899px) {
   .gwei-shell > div > header {
     flex-wrap: wrap;
     height: auto;
     min-height: 64px;
     padding-block: 8px;
+    /* A row that wrapped keeps to the end: the burger of the site menu stays under the controls. */
+    justify-content: flex-end;
+  }
+
+  .gwei-shell > div > header > :first-child {
+    margin-inline-end: auto;
   }
 
   .gwei-shell > div > header > :last-child {
